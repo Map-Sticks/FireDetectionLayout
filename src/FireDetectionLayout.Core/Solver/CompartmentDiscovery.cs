@@ -36,6 +36,10 @@ namespace FireDetectionLayout.Core.Solver
         // Stand-in thickness for walls modelled with none (curtain walls, storefronts).
         private const double NominalThinWallThicknessMm = 100.0;
 
+        // Small morphological close used to erase 0-thickness Room/Space Separator seams before
+        // slicing recovered footprints along physical walls.
+        private const double SeparatorCloseMm = 5.0;
+
         public static List<DiscoveredCompartment> Discover(
             WallPolygonizationResult wallResult,
             SceneSnapshot snapshot,
@@ -71,11 +75,14 @@ namespace FireDetectionLayout.Core.Solver
                 }
             }
 
-            // Verify every MEP Space (preferred) and Architectural Room against discovered compartments.
+            // Recover areas whose outer physical wall loop was open, using Revit Spaces/Rooms only
+            // as an envelope: adjacent Spaces/Rooms are merged first so Room/Space Separation Lines
+            // never act as physical boundaries, then sliced by all active physical walls.
             var spatialElements = new List<RoomMetadata>(snapshot.Spaces.Count + snapshot.Rooms.Count);
             spatialElements.AddRange(snapshot.Spaces);
             spatialElements.AddRange(snapshot.Rooms);
 
+            var spatialPolygons = new List<Polygon>();
             foreach (var spatial in spatialElements)
             {
                 string kindLabel = spatial.IsSpace ? "Space" : "Room";
@@ -94,45 +101,76 @@ namespace FireDetectionLayout.Core.Solver
                     continue;
                 }
 
-                foreach (var piece in SubtractClaimed(spatialPoly, claimed, rules.MinCompartmentAreaSqM))
-                {
-                    claimed.Add(piece);
+                spatialPolygons.Add(spatialPoly);
+            }
 
-                    // Walls standing inside the footprint (the reason its loop did not close) are
-                    // still walls: no device may sit in them and they block the view past them.
-                    foreach (var clear in TrimToWallFaces(piece, interiorWallBands, rules.MinCompartmentAreaSqM))
+            if (spatialPolygons.Count > 0)
+            {
+                foreach (var merged in MergeAcrossSeparators(spatialPolygons, rules.MinCompartmentAreaSqM))
+                {
+                    foreach (var piece in SubtractClaimed(merged, claimed, rules.MinCompartmentAreaSqM))
                     {
-                        discovered.Add(new DiscoveredCompartment
+                        claimed.Add(piece);
+
+                        // Walls standing inside the footprint (the reason its loop did not close) are
+                        // still walls: no device may sit in them and they block the view past them.
+                        foreach (var clear in TrimToWallFaces(piece, interiorWallBands, rules.MinCompartmentAreaSqM))
                         {
-                            Boundary = WallGraphPolygonizer.ToPolygon2D(clear),
-                            Geometry = clear,
-                            SourceKind = kindLabel,
-                            SourceRoom = spatial,
-                            DiscoveryNote = $"Boundary verified from Revit {kindLabel} '{display}' (wall centerline loop was open)."
-                        });
+                            var containedSpaces = snapshot.Spaces
+                                .Where(s => clear.Covers(new Point(s.LocationPoint.X, s.LocationPoint.Y)))
+                                .ToList();
+                            var containedRooms = snapshot.Rooms
+                                .Where(r => clear.Covers(new Point(r.LocationPoint.X, r.LocationPoint.Y)))
+                                .ToList();
+
+                            string kindLabel = containedSpaces.Count > 0 ? "Space"
+                                : containedRooms.Count > 0 ? "Room"
+                                : snapshot.Spaces.Count > 0 ? "Space" : "Room";
+                            RoomMetadata? primary = containedSpaces.FirstOrDefault() ?? containedRooms.FirstOrDefault();
+
+                            string note = primary != null && containedSpaces.Count + containedRooms.Count == 1
+                                ? $"Boundary verified from Revit {kindLabel} '{FormatRoomLabel(primary)}' with physical walls applied (outer wall loop was open)."
+                                : "Boundary recovered across open outer walls with room/space separators ignored and physical walls applied.";
+
+                            discovered.Add(new DiscoveredCompartment
+                            {
+                                Boundary = WallGraphPolygonizer.ToPolygon2D(clear),
+                                Geometry = clear,
+                                SourceKind = kindLabel,
+                                SourceRoom = primary,
+                                DiscoveryNote = note
+                            });
+                        }
                     }
                 }
             }
 
-            // Verify every modeled Ceiling footprint so ceilinged areas without rooms or closed walls are not missed.
+            // Verify modeled Ceiling footprints (also merged across ceiling seams, then sliced by physical walls).
+            var ceilingPolygons = new List<Polygon>();
             foreach (var ceiling in snapshot.Ceilings)
             {
                 var ceilPoly = WallGraphPolygonizer.TryToValidNtsPolygon(ceiling.Footprint);
-                if (ceilPoly == null)
-                    continue;
+                if (ceilPoly != null)
+                    ceilingPolygons.Add(ceilPoly);
+            }
 
-                foreach (var piece in SubtractClaimed(ceilPoly, claimed, rules.MinCompartmentAreaSqM))
+            if (ceilingPolygons.Count > 0)
+            {
+                foreach (var merged in MergeAcrossSeparators(ceilingPolygons, rules.MinCompartmentAreaSqM))
                 {
-                    claimed.Add(piece);
-                    foreach (var clear in TrimToWallFaces(piece, interiorWallBands, rules.MinCompartmentAreaSqM))
+                    foreach (var piece in SubtractClaimed(merged, claimed, rules.MinCompartmentAreaSqM))
                     {
-                        discovered.Add(new DiscoveredCompartment
+                        claimed.Add(piece);
+                        foreach (var clear in TrimToWallFaces(piece, interiorWallBands, rules.MinCompartmentAreaSqM))
                         {
-                            Boundary = WallGraphPolygonizer.ToPolygon2D(clear),
-                            Geometry = clear,
-                            SourceKind = "Ceiling",
-                            DiscoveryNote = $"Recovered from ceiling '{ceiling.TypeName}' ({ceiling.ElementId}); no enclosing walls or room/space found."
-                        });
+                            discovered.Add(new DiscoveredCompartment
+                            {
+                                Boundary = WallGraphPolygonizer.ToPolygon2D(clear),
+                                Geometry = clear,
+                                SourceKind = "Ceiling",
+                                DiscoveryNote = "Recovered from ceiling footprint with physical walls applied (no enclosing walls or room/space found)."
+                            });
+                        }
                     }
                 }
             }
@@ -244,6 +282,36 @@ namespace FireDetectionLayout.Core.Solver
             catch (TopologyException)
             {
                 return new List<Polygon> { centreline };
+            }
+        }
+
+        private static List<Polygon> MergeAcrossSeparators(
+            IReadOnlyList<Polygon> polygons,
+            double minAreaSqM)
+        {
+            if (polygons.Count == 0)
+                return new List<Polygon>();
+            if (polygons.Count == 1)
+                return new List<Polygon> { polygons[0] };
+
+            var bufferParams = new BufferParameters(1, EndCapStyle.Flat, JoinStyle.Mitre, 2.0);
+            try
+            {
+                var expanded = new List<NtsGeometry>(polygons.Count);
+                foreach (var poly in polygons)
+                    expanded.Add(BufferOp.Buffer(poly, SeparatorCloseMm, bufferParams));
+
+                var union = UnaryUnionOp.Union(expanded);
+                var restored = BufferOp.Buffer(union, -SeparatorCloseMm, bufferParams);
+                restored = TopologyPreservingSimplifier.Simplify(restored, 2.0);
+
+                var merged = new List<Polygon>();
+                CollectSubstantialPolygons(restored, minAreaSqM, merged);
+                return merged;
+            }
+            catch (TopologyException)
+            {
+                return polygons.ToList();
             }
         }
 

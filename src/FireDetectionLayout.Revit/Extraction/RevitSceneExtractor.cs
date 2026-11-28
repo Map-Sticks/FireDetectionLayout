@@ -28,14 +28,17 @@ namespace FireDetectionLayout.Revit.Extraction
         /// <summary>
         /// Extracts one level. <paramref name="scopeRoomIds"/> limits the later analysis to the
         /// spaces containing those host Rooms / MEP Spaces; <paramref name="gridOrigins"/> supplies
-        /// tile grid origins the user has picked for ceilings whose origin Revit cannot report.
+        /// tile grid origins the user has picked for ceilings whose origin Revit cannot report;
+        /// <paramref name="mappedFamilies"/> maps "Family : Type" names to device roles so existing
+        /// devices in the model are classified accurately.
         /// </summary>
         public SceneSnapshot ExtractLevel(
             Document hostDoc,
             Level level,
             string viewName,
             IEnumerable<string>? scopeRoomIds = null,
-            IReadOnlyDictionary<string, Point2D>? gridOrigins = null)
+            IReadOnlyDictionary<string, Point2D>? gridOrigins = null,
+            IReadOnlyDictionary<string, DeviceRole>? mappedFamilies = null)
         {
             double levelElevMm = level.Elevation * FtToMm;
             double? nextLevelElevMm = FindNextLevelElevationMm(hostDoc, levelElevMm);
@@ -60,7 +63,7 @@ namespace FireDetectionLayout.Revit.Extraction
                 }
             };
 
-            ExtractFromDocument(hostDoc, Transform.Identity, "Host", levelElevMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot);
+            ExtractFromDocument(hostDoc, Transform.Identity, "Host", levelElevMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot, mappedFamilies);
 
             var links = new FilteredElementCollector(hostDoc)
                 .OfClass(typeof(RevitLinkInstance))
@@ -156,7 +159,8 @@ namespace FireDetectionLayout.Revit.Extraction
             double targetLevelElevMm,
             double ceilingBandAboveMm,
             double soffitBandAboveMm,
-            SceneSnapshot snapshot)
+            SceneSnapshot snapshot,
+            IReadOnlyDictionary<string, DeviceRole>? mappedFamilies = null)
         {
             const double levelBandBelowMm = 500.0;
             double levelBandAboveMm = ceilingBandAboveMm;
@@ -260,36 +264,88 @@ namespace FireDetectionLayout.Revit.Extraction
             ExtractObstacles(doc, tf, sourceName, BuiltInCategory.OST_DuctTerminal, MepObstacleCategory.SupplyAirDiffuser, targetLevelElevMm, levelBandAboveMm, snapshot);
             ExtractObstacles(doc, tf, sourceName, BuiltInCategory.OST_Sprinklers, MepObstacleCategory.Sprinkler, targetLevelElevMm, levelBandAboveMm, snapshot);
 
-            // 5. Existing fire alarm devices in host model.
+            // 5. Existing fire alarm and communication devices in host model.
             if (sourceName == "Host")
             {
-                var fireDevices = new FilteredElementCollector(doc)
-                    .OfCategory(BuiltInCategory.OST_FireAlarmDevices)
-                    .WhereElementIsNotElementType()
-                    .OfType<FamilyInstance>();
-
-                foreach (var fi in fireDevices)
+                var deviceCategories = new[]
                 {
-                    if (!(fi.Location is LocationPoint lp))
-                        continue;
+                    BuiltInCategory.OST_FireAlarmDevices,
+                    BuiltInCategory.OST_CommunicationDevices
+                };
 
-                    XYZ pt = lp.Point;
-                    double zMm = pt.Z * FtToMm;
-                    if (zMm < targetLevelElevMm || zMm > targetLevelElevMm + levelBandAboveMm)
-                        continue;
+                var seenIds = new HashSet<ElementId>();
+                foreach (var category in deviceCategories)
+                {
+                    var instances = new FilteredElementCollector(doc)
+                        .OfCategory(category)
+                        .WhereElementIsNotElementType()
+                        .OfType<FamilyInstance>();
 
-                    string comments = fi.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? string.Empty;
-                    snapshot.ExistingDevices.Add(new ExistingFireDevice
+                    foreach (var fi in instances)
                     {
-                        ElementId = RevitIds.GetKey(fi.Id),
-                        FamilyName = fi.Symbol?.FamilyName ?? string.Empty,
-                        TypeName = fi.Symbol?.Name ?? string.Empty,
-                        Location = new Point2D(pt.X * FtToMm, pt.Y * FtToMm),
-                        ElevationMm = Math.Round(zMm, 1),
-                        IsToolOwned = comments.IndexOf("FIRE_LAYOUT_AUTO", StringComparison.OrdinalIgnoreCase) >= 0
-                    });
+                        if (!seenIds.Add(fi.Id))
+                            continue;
+                        if (!(fi.Location is LocationPoint lp))
+                            continue;
+
+                        XYZ pt = lp.Point;
+                        double zMm = pt.Z * FtToMm;
+                        if (zMm < targetLevelElevMm - 10.0 || zMm > targetLevelElevMm + levelBandAboveMm)
+                            continue;
+
+                        string familyName = fi.Symbol?.FamilyName ?? string.Empty;
+                        string typeName = fi.Symbol?.Name ?? string.Empty;
+                        string comments = fi.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? string.Empty;
+                        bool isToolOwned = comments.IndexOf("FIRE_LAYOUT_AUTO", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        DeviceRole? role = ResolveExistingDeviceRole(familyName, typeName, comments, mappedFamilies);
+
+                        // Communication devices are only captured when they match a mapped/recognised speaker or detector.
+                        if (category == BuiltInCategory.OST_CommunicationDevices && !role.HasValue && !isToolOwned)
+                            continue;
+
+                        snapshot.ExistingDevices.Add(new ExistingFireDevice
+                        {
+                            ElementId = RevitIds.GetKey(fi.Id),
+                            FamilyName = familyName,
+                            TypeName = typeName,
+                            Role = role,
+                            Location = new Point2D(pt.X * FtToMm, pt.Y * FtToMm),
+                            ElevationMm = Math.Round(zMm, 1),
+                            RotationDegrees = Math.Round(lp.Rotation * 180.0 / Math.PI, 2),
+                            IsToolOwned = isToolOwned
+                        });
+                    }
                 }
             }
+        }
+
+        private static DeviceRole? ResolveExistingDeviceRole(
+            string familyName,
+            string typeName,
+            string comments,
+            IReadOnlyDictionary<string, DeviceRole>? mappedFamilies)
+        {
+            if (mappedFamilies != null)
+            {
+                string displayName = $"{familyName} : {typeName}";
+                if (mappedFamilies.TryGetValue(displayName, out var mappedRole))
+                    return mappedRole;
+            }
+
+            // Ownership tag format: FIRE_LAYOUT_AUTO:<runId>:<compId>:<role>
+            if (!string.IsNullOrEmpty(comments))
+            {
+                int idx = comments.IndexOf("FIRE_LAYOUT_AUTO:", StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    string[] parts = comments.Substring(idx).Split(':');
+                    if (parts.Length >= 4 && Enum.TryParse(parts[3].Trim(), ignoreCase: true, out DeviceRole taggedRole))
+                        return taggedRole;
+                }
+            }
+
+            return ExistingFireDevice.InferRole(familyName, typeName);
         }
 
         private static void ExtractObstacles(

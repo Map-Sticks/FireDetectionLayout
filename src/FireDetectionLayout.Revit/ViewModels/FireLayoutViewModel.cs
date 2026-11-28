@@ -321,12 +321,13 @@ namespace FireDetectionLayout.Revit.ViewModels
                 }
 
                 var profile = CaptureProfile();
+                var mappedFamilies = BuildMappedFamilyLookup();
                 var timer = Stopwatch.StartNew();
                 List<SceneSnapshot> snapshots;
                 try
                 {
                     snapshots = levels
-                        .Select(level => _extractor.ExtractLevel(doc, level, view.Name, scopeRoomIds, _settings.TileGridOrigins))
+                        .Select(level => _extractor.ExtractLevel(doc, level, view.Name, scopeRoomIds, _settings.TileGridOrigins, mappedFamilies))
                         .ToList();
                 }
                 catch (Exception error)
@@ -706,12 +707,47 @@ namespace FireDetectionLayout.Revit.ViewModels
                 }
 
                 var plans = Workspace.Plans.ToList();
-                int smoke = plans.Sum(p => p.Summary.TotalSmokeDetectors);
-                int heat = plans.Sum(p => p.Summary.TotalHeatDetectors);
-                int speakers = plans.Sum(p => p.Summary.TotalEwisSpeakers);
-                if (smoke + heat + speakers == 0)
+                int newSmoke = 0, newHeat = 0, newSpeakers = 0;
+                int movedExisting = 0, removedExisting = 0, unchangedExisting = 0;
+                foreach (var plan in plans)
                 {
-                    TaskDialog.Show(DialogTitle, "There are no approved devices to place.");
+                    var approved = new HashSet<string>(
+                        plan.Compartments.Where(c => c.IsApprovedForPlacement).Select(c => c.CompartmentId));
+                    foreach (var device in plan.Devices)
+                    {
+                        if (!approved.Contains(device.CompartmentId))
+                            continue;
+
+                        bool isExisting = !string.IsNullOrEmpty(device.ExistingElementId);
+                        if (device.IsExcluded)
+                        {
+                            if (isExisting) removedExisting++;
+                            continue;
+                        }
+
+                        if (isExisting)
+                        {
+                            if (device.HasMovedFromOriginal()) movedExisting++;
+                            else unchangedExisting++;
+                        }
+                        else
+                        {
+                            switch (device.Role)
+                            {
+                                case DeviceRole.HeatDetector: newHeat++; break;
+                                case DeviceRole.EwisSpeaker: newSpeakers++; break;
+                                default: newSmoke++; break;
+                            }
+                        }
+                    }
+                }
+
+                if (newSmoke + newHeat + newSpeakers + movedExisting + removedExisting == 0)
+                {
+                    TaskDialog.Show(DialogTitle,
+                        unchangedExisting > 0
+                            ? $"All {unchangedExisting} existing device(s) in approved spaces are unchanged; nothing to place or move."
+                            : "There are no approved devices to place.");
                     return;
                 }
 
@@ -723,9 +759,9 @@ namespace FireDetectionLayout.Revit.ViewModels
                 };
 
                 var unmapped = new List<string>();
-                if (smoke > 0 && families.SmokeDetector == null) unmapped.Add("smoke detectors");
-                if (heat > 0 && families.HeatDetector == null) unmapped.Add("heat detectors");
-                if (speakers > 0 && families.Speaker == null) unmapped.Add("speakers");
+                if (newSmoke > 0 && families.SmokeDetector == null) unmapped.Add("smoke detectors");
+                if (newHeat > 0 && families.HeatDetector == null) unmapped.Add("heat detectors");
+                if (newSpeakers > 0 && families.Speaker == null) unmapped.Add("speakers");
                 if (unmapped.Count > 0)
                 {
                     TaskDialog.Show(DialogTitle,
@@ -735,21 +771,25 @@ namespace FireDetectionLayout.Revit.ViewModels
                 }
 
                 var lines = new List<string>();
-                if (smoke > 0) lines.Add($"{smoke} smoke detector(s) - {Row(DeviceRole.SmokeDetector).Family?.DisplayName}");
-                if (heat > 0) lines.Add($"{heat} heat detector(s) - {Row(DeviceRole.HeatDetector).Family?.DisplayName}");
-                if (speakers > 0) lines.Add($"{speakers} speaker(s) - {Row(DeviceRole.EwisSpeaker).Family?.DisplayName}");
+                if (newSmoke > 0) lines.Add($"Place {newSmoke} new smoke detector(s) - {Row(DeviceRole.SmokeDetector).Family?.DisplayName}");
+                if (newHeat > 0) lines.Add($"Place {newHeat} new heat detector(s) - {Row(DeviceRole.HeatDetector).Family?.DisplayName}");
+                if (newSpeakers > 0) lines.Add($"Place {newSpeakers} new speaker(s) - {Row(DeviceRole.EwisSpeaker).Family?.DisplayName}");
+                if (movedExisting > 0) lines.Add($"Move {movedExisting} existing device(s) to adjusted position(s)");
+                if (removedExisting > 0) lines.Add($"Remove {removedExisting} cancelled existing device(s)");
+                if (unchangedExisting > 0) lines.Add($"Keep {unchangedExisting} existing device(s) unchanged");
+
                 int flagged = plans.Sum(p => p.Compartments.Count(c =>
                     c.IsApprovedForPlacement && c.Status == CompartmentStatus.Red));
                 string flaggedText = flagged > 0
-                    ? $"\n\n{flagged} approved space(s) do not meet the spacing rules (red) and will be placed as drawn."
+                    ? $"\n\n{flagged} approved space(s) do not meet the spacing rules (red) and will be applied as drawn."
                     : string.Empty;
-                string replaceText = ReplaceToolOwned
-                    ? "\n\nDevices this tool placed earlier in the same spaces will be replaced."
+                string replaceText = ReplaceToolOwned && (newSmoke + newHeat + newSpeakers) > 0
+                    ? "\n\nDevices this tool placed earlier in newly regenerated spaces will be replaced."
                     : string.Empty;
 
                 var confirm = TaskDialog.Show(
                     "Confirm Fire Layout Placement",
-                    $"Place on {plans.Count} level(s):\n\n{string.Join("\n", lines)}{flaggedText}{replaceText}\n\nEverything is placed in one transaction (Ctrl+Z undoes it).",
+                    $"Apply on {plans.Count} level(s):\n\n{string.Join("\n", lines)}{flaggedText}{replaceText}\n\nEverything is applied in one transaction (Ctrl+Z undoes it).",
                     TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No);
                 if (confirm != TaskDialogResult.Yes)
                     return;
@@ -758,10 +798,24 @@ namespace FireDetectionLayout.Revit.ViewModels
                 ProjectSettingsStore.Save(doc, _settings);
                 CommitResult result = _committer.CommitPlans(doc, uidoc.ActiveView, plans, families, ReplaceToolOwned);
 
-                string removed = result.RemovedCount > 0 ? $", replaced {result.RemovedCount} earlier device(s)" : string.Empty;
-                string skipped = result.SkippedCount > 0 ? $", {result.SkippedCount} not placed" : string.Empty;
-                StatusMessage =
-                    $"Placed {result.PlacedDetectors} detector(s) and {result.PlacedSpeakers} speaker(s){removed}{skipped} (Ctrl+Z to undo).";
+                var parts = new List<string>();
+                if (result.PlacedCount > 0)
+                    parts.Add($"placed {result.PlacedDetectors} detector(s) and {result.PlacedSpeakers} speaker(s)");
+                if (result.MovedCount > 0)
+                    parts.Add($"moved {result.MovedCount} existing device(s)");
+                if (result.RemovedCount > 0)
+                    parts.Add($"removed {result.RemovedCount} device(s)");
+                if (result.UnchangedCount > 0)
+                    parts.Add($"kept {result.UnchangedCount} unchanged");
+                if (result.SkippedCount > 0)
+                    parts.Add($"{result.SkippedCount} skipped");
+                StatusMessage = parts.Count > 0
+                    ? $"{char.ToUpperInvariant(parts[0][0])}{parts[0].Substring(1)}" +
+                      (parts.Count > 1 ? ", " + string.Join(", ", parts.Skip(1)) : string.Empty) +
+                      " (Ctrl+Z to undo)."
+                    : "No changes applied.";
+
+                Workspace.NotifyLayoutChanged();
 
                 var warnings = result.Warnings.Distinct().ToList();
                 if (warnings.Count > 0)
@@ -785,6 +839,19 @@ namespace FireDetectionLayout.Revit.ViewModels
                 .FirstOrDefault(s =>
                     string.Equals(s.FamilyName, option.FamilyName, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(s.Name, option.TypeName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private Dictionary<string, DeviceRole> BuildMappedFamilyLookup()
+        {
+            var lookup = new Dictionary<string, DeviceRole>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in DeviceKinds)
+            {
+                string? displayName = row.Family?.DisplayName;
+                if (!string.IsNullOrWhiteSpace(displayName) && !lookup.ContainsKey(displayName!))
+                    lookup[displayName!] = row.Role;
+            }
+
+            return lookup;
         }
 
         private static string SafeName(string name) => string.Concat(name.Split(Path.GetInvalidFileNameChars()));

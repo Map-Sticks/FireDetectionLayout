@@ -540,6 +540,127 @@ namespace FireDetectionLayout.Tests
         }
 
         [Fact]
+        public void Solve_IgnoresSpaceSeparatorsAndSplitsOnlyOnPhysicalWallsWhenOuterWallsAreOpen()
+        {
+            var snapshot = new SceneSnapshot
+            {
+                Metadata = new SnapshotMetadata
+                {
+                    LevelName = "Level 1",
+                    LevelElevationMm = 0,
+                    DefaultCeilingHeightMm = 2700
+                }
+            };
+
+            // Two adjacent MEP Spaces separated only by a 0-thickness Room/Space Separator at X = 4000,
+            // plus a third Space separated by a real physical wall at X = 8000. Outer wall loop is open.
+            snapshot.Spaces.Add(new RoomMetadata
+            {
+                ElementId = "SP-1",
+                Number = "101",
+                Name = "Patient Bay 1",
+                IsSpace = true,
+                AreaSqM = 16,
+                LocationPoint = new Point2D(2000, 2000),
+                Footprint = RectanglePolygon(0, 0, 4000, 4000)
+            });
+            snapshot.Spaces.Add(new RoomMetadata
+            {
+                ElementId = "SP-2",
+                Number = "102",
+                Name = "Patient Bay 2",
+                IsSpace = true,
+                AreaSqM = 16,
+                LocationPoint = new Point2D(6000, 2000),
+                Footprint = RectanglePolygon(4000, 0, 7925, 4000)
+            });
+            snapshot.Spaces.Add(new RoomMetadata
+            {
+                ElementId = "SP-3",
+                Number = "103",
+                Name = "Consult Room",
+                IsSpace = true,
+                AreaSqM = 16,
+                LocationPoint = new Point2D(10000, 2000),
+                Footprint = RectanglePolygon(8075, 0, 12000, 4000)
+            });
+
+            // Physical dividing wall at X = 8000 (150 mm thick); NO wall at X = 4000.
+            AddWall(snapshot, 8000, 0, 8000, 4000, 0, 3000);
+
+            var plan = new FireLayoutEngine().Solve(snapshot);
+
+            Assert.Equal(2, plan.Compartments.Count);
+            var openBays = Assert.Single(plan.Compartments, c => c.RoomElementIds.Contains("SP-1"));
+            Assert.Contains("SP-2", openBays.RoomElementIds);
+            Assert.DoesNotContain("SP-3", openBays.RoomElementIds);
+            // Combined 8 m x 4 m open area needs only 1 centred detector instead of 1 per bay.
+            Assert.Equal(1, openBays.ProposedDetectorCount);
+
+            var consult = Assert.Single(plan.Compartments, c => c.RoomElementIds.Contains("SP-3"));
+            Assert.Single(consult.RoomElementIds);
+        }
+
+        [Fact]
+        public void Solve_SelectedScopeSpaceIncludesWholePhysicalCompartmentAndExcludesOtherWallBoundedRooms()
+        {
+            var snapshot = new SceneSnapshot
+            {
+                Metadata = new SnapshotMetadata
+                {
+                    LevelName = "Level 1",
+                    LevelElevationMm = 0,
+                    DefaultCeilingHeightMm = 2700
+                }
+            };
+
+            // Physical room 1 (0..8000 x 0..4000) contains two MEP spaces split only by a space separator.
+            // Physical room 2 (8000..12000 x 0..4000) is separated by a real physical wall.
+            AddWall(snapshot, 0, 0, 12000, 0, 0, 3000);
+            AddWall(snapshot, 12000, 0, 12000, 4000, 0, 3000);
+            AddWall(snapshot, 12000, 4000, 0, 4000, 0, 3000);
+            AddWall(snapshot, 0, 4000, 0, 0, 0, 3000);
+            AddWall(snapshot, 8000, 75, 8000, 3925, 0, 3000);
+
+            snapshot.Spaces.Add(new RoomMetadata
+            {
+                ElementId = "SP-A",
+                Number = "A",
+                Name = "Waiting",
+                IsSpace = true,
+                LocationPoint = new Point2D(2000, 2000),
+                Footprint = RectanglePolygon(75, 75, 4000, 3925)
+            });
+            snapshot.Spaces.Add(new RoomMetadata
+            {
+                ElementId = "SP-B",
+                Number = "B",
+                Name = "Corridor",
+                IsSpace = true,
+                LocationPoint = new Point2D(6000, 2000),
+                Footprint = RectanglePolygon(4000, 75, 7925, 3925)
+            });
+            snapshot.Spaces.Add(new RoomMetadata
+            {
+                ElementId = "SP-C",
+                Number = "C",
+                Name = "Plant",
+                IsSpace = true,
+                LocationPoint = new Point2D(10000, 2000),
+                Footprint = RectanglePolygon(8075, 75, 11925, 3925)
+            });
+            snapshot.ScopeRoomElementIds.Add("SP-A");
+
+            var plan = new FireLayoutEngine().Solve(snapshot);
+
+            var comp = Assert.Single(plan.Compartments);
+            Assert.Equal("Walls", comp.SourceKind);
+            Assert.Contains("SP-A", comp.RoomElementIds);
+            Assert.Contains("SP-B", comp.RoomElementIds);
+            Assert.DoesNotContain("SP-C", comp.RoomElementIds);
+        }
+
+        [Fact]
         public void SnapshotSerializer_RoundTripsSnapshotAndPlan()
         {
             var snapshot = BuildRectangularRoomSnapshot(6000, 4000, "Plasterboard", null);

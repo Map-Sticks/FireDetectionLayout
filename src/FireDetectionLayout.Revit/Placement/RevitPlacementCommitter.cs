@@ -14,6 +14,8 @@ namespace FireDetectionLayout.Revit.Placement
     {
         public int PlacedDetectors { get; set; }
         public int PlacedSpeakers { get; set; }
+        public int MovedCount { get; set; }
+        public int UnchangedCount { get; set; }
         public int RemovedCount { get; set; }
         public int SkippedCount { get; set; }
         public List<string> Warnings { get; } = new List<string>();
@@ -59,7 +61,7 @@ namespace FireDetectionLayout.Revit.Placement
             bool replaceToolOwned)
         {
             var result = new CommitResult();
-            var jobs = new List<(PlacementPlan Plan, Level Level, List<ProposedDevice> Devices)>();
+            var jobs = new List<(PlacementPlan Plan, Level Level, List<ProposedDevice> ActiveDevices, List<ProposedDevice> RemovedExisting)>();
             foreach (var plan in plans)
             {
                 var level = doc.GetElement(RevitIds.FromKey(plan.LevelElementId)) as Level ?? activeView.GenLevel;
@@ -71,37 +73,84 @@ namespace FireDetectionLayout.Revit.Placement
 
                 var approved = new HashSet<string>(
                     plan.Compartments.Where(c => c.IsApprovedForPlacement).Select(c => c.CompartmentId));
-                var devices = plan.Devices
+                var activeDevices = plan.Devices
                     .Where(d => !d.IsExcluded && approved.Contains(d.CompartmentId))
                     .ToList();
-                jobs.Add((plan, level, devices));
+                var removedExisting = plan.Devices
+                    .Where(d => d.IsExcluded && !string.IsNullOrEmpty(d.ExistingElementId) && approved.Contains(d.CompartmentId))
+                    .ToList();
+                jobs.Add((plan, level, activeDevices, removedExisting));
             }
 
-            if (jobs.All(job => job.Devices.Count == 0))
+            bool hasAnyWork = jobs.Any(job =>
+                job.RemovedExisting.Count > 0 ||
+                job.ActiveDevices.Any(d => string.IsNullOrEmpty(d.ExistingElementId) || d.HasMovedFromOriginal()));
+            if (!hasAnyWork)
+            {
+                result.UnchangedCount = jobs.Sum(job =>
+                    job.ActiveDevices.Count(d => !string.IsNullOrEmpty(d.ExistingElementId) && !d.HasMovedFromOriginal()));
                 return result;
+            }
 
             using (var tx = new Transaction(doc, "Fire Detection Layout"))
             {
                 tx.Start();
 
-                foreach (var symbol in new[] { families.SmokeDetector, families.HeatDetector, families.Speaker })
+                bool needsNewPlacement = jobs.Any(job => job.ActiveDevices.Any(d => string.IsNullOrEmpty(d.ExistingElementId)));
+                if (needsNewPlacement)
                 {
-                    if (symbol != null && !symbol.IsActive)
-                        symbol.Activate();
+                    foreach (var symbol in new[] { families.SmokeDetector, families.HeatDetector, families.Speaker })
+                    {
+                        if (symbol != null && !symbol.IsActive)
+                            symbol.Activate();
+                    }
+
+                    doc.Regenerate();
                 }
 
-                doc.Regenerate();
-
                 Dictionary<string, ReferencePlane>? referencePlanes = null;
-                foreach (var (plan, level, devices) in jobs)
+                foreach (var (plan, level, activeDevices, removedExisting) in jobs)
                 {
+                    var retainedElementIds = new HashSet<ElementId>();
+                    foreach (var device in activeDevices)
+                    {
+                        if (string.IsNullOrEmpty(device.ExistingElementId))
+                            continue;
+
+                        ElementId existingId = RevitIds.FromKey(device.ExistingElementId);
+                        if (existingId != ElementId.InvalidElementId)
+                            retainedElementIds.Add(existingId);
+                    }
+
+                    // Remove any existing devices the user explicitly cancelled in approved spaces.
+                    var cancelledIds = new List<ElementId>();
+                    foreach (var cancelled in removedExisting)
+                    {
+                        ElementId id = RevitIds.FromKey(cancelled.ExistingElementId);
+                        if (id != ElementId.InvalidElementId && doc.GetElement(id) != null && !retainedElementIds.Contains(id))
+                            cancelledIds.Add(id);
+                    }
+
+                    if (cancelledIds.Count > 0)
+                    {
+                        doc.Delete(cancelledIds);
+                        result.RemovedCount += cancelledIds.Count;
+                    }
+
                     if (replaceToolOwned)
-                        result.RemovedCount += RemoveToolOwnedDevices(doc, plan, level, families);
+                        result.RemovedCount += RemoveToolOwnedDevices(doc, plan, level, families, retainedElementIds);
 
                     var missingKinds = new HashSet<DeviceRole>();
                     var planesByElevation = new Dictionary<int, ReferencePlane>();
-                    foreach (var device in devices)
+                    foreach (var device in activeDevices)
                     {
+                        if (!string.IsNullOrEmpty(device.ExistingElementId))
+                        {
+                            if (TryHandleExistingDevice(doc, device, result))
+                                continue;
+                            // Element no longer exists in Revit; fall through to place a new instance.
+                        }
+
                         var symbol = families.Get(device.Role);
                         if (symbol == null)
                         {
@@ -145,6 +194,54 @@ namespace FireDetectionLayout.Revit.Placement
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Keeps an existing Revit device in place or translates it to the user's adjusted XY
+        /// position. Returns false only when the element no longer exists in the document.
+        /// </summary>
+        private static bool TryHandleExistingDevice(Document doc, ProposedDevice device, CommitResult result)
+        {
+            ElementId id = RevitIds.FromKey(device.ExistingElementId);
+            if (id == ElementId.InvalidElementId || !(doc.GetElement(id) is FamilyInstance instance))
+                return false;
+
+            if (!device.HasMovedFromOriginal())
+            {
+                result.UnchangedCount++;
+                return true;
+            }
+
+            if (!(instance.Location is LocationPoint lp))
+            {
+                result.SkippedCount++;
+                result.Warnings.Add($"Existing device '{instance.Symbol?.FamilyName} : {instance.Symbol?.Name}' ({device.ExistingElementId}) has no movable point location.");
+                return true;
+            }
+
+            double dx = device.Location.X * MmToFt - lp.Point.X;
+            double dy = device.Location.Y * MmToFt - lp.Point.Y;
+            if (Math.Abs(dx) <= 1e-6 && Math.Abs(dy) <= 1e-6)
+            {
+                device.OriginalLocation = new Point2D(device.Location.X, device.Location.Y);
+                result.UnchangedCount++;
+                return true;
+            }
+
+            try
+            {
+                ElementTransformUtils.MoveElement(doc, instance.Id, new XYZ(dx, dy, 0.0));
+                device.OriginalLocation = new Point2D(device.Location.X, device.Location.Y);
+                result.MovedCount++;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException error)
+            {
+                result.SkippedCount++;
+                result.Warnings.Add(
+                    $"Could not move existing device '{instance.Symbol?.FamilyName} : {instance.Symbol?.Name}' ({device.ExistingElementId}): {error.Message}");
+            }
+
+            return true;
         }
 
         private static FamilyInstance? PlaceDevice(
@@ -220,7 +317,12 @@ namespace FireDetectionLayout.Revit.Placement
         /// Deletes devices this tool placed earlier inside the spaces now being committed, so a
         /// re-run replaces its own work and never touches manually placed devices.
         /// </summary>
-        private static int RemoveToolOwnedDevices(Document doc, PlacementPlan plan, Level level, DeviceFamilyMap families)
+        private static int RemoveToolOwnedDevices(
+            Document doc,
+            PlacementPlan plan,
+            Level level,
+            DeviceFamilyMap families,
+            HashSet<ElementId> retainedElementIds)
         {
             var spaces = plan.Compartments
                 .Where(c => c.IsApprovedForPlacement)
@@ -257,6 +359,8 @@ namespace FireDetectionLayout.Revit.Placement
                     .OfType<FamilyInstance>();
                 foreach (var instance in instances)
                 {
+                    if (retainedElementIds.Contains(instance.Id))
+                        continue;
                     string comments = instance.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? string.Empty;
                     if (comments.IndexOf(OwnershipTag, StringComparison.OrdinalIgnoreCase) < 0)
                         continue;

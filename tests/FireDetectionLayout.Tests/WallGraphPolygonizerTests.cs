@@ -45,10 +45,32 @@ namespace FireDetectionLayout.Tests
             Assert.NotEmpty(result.DanglingEdges);
         }
 
-        private static WallBarrier MakeWall(double x1, double y1, double x2, double y2, double baseZ, double topZ) =>
+        [Fact]
+        public void BuildCompartments_ClosesTJunctionAtFinishFace()
+        {
+            var rules = RuleProfile.CreateAs1670Default().SmokeDetection;
+            var walls = new List<WallBarrier>
+            {
+                MakeWall(0, 0, 10000, 0, 0, 3000, thicknessMm: 200),
+                MakeWall(10000, 0, 10000, 6000, 0, 3000, thicknessMm: 200),
+                MakeWall(10000, 6000, 0, 6000, 0, 3000, thicknessMm: 200),
+                MakeWall(0, 6000, 0, 0, 0, 3000, thicknessMm: 200),
+                // Interior partition stops at the finish faces (100 mm from each outer wall centreline).
+                MakeWall(5000, 100, 5000, 5900, 0, 3000, thicknessMm: 120)
+            };
+
+            var result = new WallGraphPolygonizer().BuildCompartments(walls, 0, 2700, rules);
+
+            Assert.Equal(2, result.Compartments.Count);
+            Assert.Empty(result.DanglingEdges);
+        }
+
+        private static WallBarrier MakeWall(
+            double x1, double y1, double x2, double y2, double baseZ, double topZ, double thicknessMm = 0) =>
             new WallBarrier
             {
                 Centerline = new Segment2D(new Point2D(x1, y1), new Point2D(x2, y2)),
+                ThicknessMm = thicknessMm,
                 BaseElevationMm = baseZ,
                 TopElevationMm = topZ
             };

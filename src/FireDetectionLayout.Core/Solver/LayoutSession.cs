@@ -30,6 +30,8 @@ namespace FireDetectionLayout.Core.Solver
         private readonly List<CompartmentContext> _contexts = new List<CompartmentContext>();
         private readonly Dictionary<string, CompartmentContext> _byId =
             new Dictionary<string, CompartmentContext>(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<ExistingFireDevice>> _existingByCompartment =
+            new Dictionary<string, List<ExistingFireDevice>>(StringComparer.Ordinal);
         private double _referenceCeilingElevationMm;
 
         public LayoutSession(SceneSnapshot snapshot, RuleProfile? profile = null, LayoutSession? previous = null)
@@ -46,7 +48,7 @@ namespace FireDetectionLayout.Core.Solver
             DiscoverCompartments();
             if (previous != null)
                 CarryOverUserChoices(previous);
-            SolveAll(resetVariants: false);
+            SolveAll(resetVariants: false, useExisting: true);
         }
 
         public SceneSnapshot Snapshot { get; }
@@ -88,11 +90,11 @@ namespace FireDetectionLayout.Core.Solver
         {
             foreach (var ctx in _contexts)
                 AdvanceVariant(ctx);
-            SolveAll(resetVariants: false);
+            SolveAll(resetVariants: false, useExisting: false);
         }
 
         /// <summary>Returns every space to its preferred layout and discards manual edits.</summary>
-        public void ResetAll() => SolveAll(resetVariants: true);
+        public void ResetAll() => SolveAll(resetVariants: true, useExisting: false);
 
         // ------------------------------------------------------------------ per-space actions
 
@@ -355,7 +357,17 @@ namespace FireDetectionLayout.Core.Solver
                     continue;
 
                 AnalyseCeiling(ctx);
-                SolveCompartment(ctx);
+                if (ctx.Devices.Any(d => !string.IsNullOrEmpty(d.ExistingElementId)))
+                {
+                    foreach (var device in ctx.Devices)
+                        RefreshDeviceHosting(ctx, device, null, preservePlacement: true);
+                    Verify(ctx, autoApprove: false);
+                }
+                else
+                {
+                    SolveCompartment(ctx);
+                }
+
                 affected++;
             }
 
@@ -414,6 +426,34 @@ namespace FireDetectionLayout.Core.Solver
                 _byId[compartment.CompartmentId] = ctx;
                 Plan.Compartments.Add(compartment);
             }
+
+            AssignExistingDevices();
+        }
+
+        /// <summary>
+        /// Maps each existing ceiling detector or speaker in the snapshot to at most one compartment
+        /// so devices sitting on a shared boundary are never duplicated.
+        /// </summary>
+        private void AssignExistingDevices()
+        {
+            _existingByCompartment.Clear();
+            foreach (var existing in Snapshot.ExistingDevices)
+            {
+                if (!existing.ResolveRole().HasValue)
+                    continue;
+
+                var owner = _contexts.FirstOrDefault(c => c.Covers(existing.Location));
+                if (owner == null)
+                    continue;
+
+                if (!_existingByCompartment.TryGetValue(owner.Compartment.CompartmentId, out var list))
+                {
+                    list = new List<ExistingFireDevice>();
+                    _existingByCompartment[owner.Compartment.CompartmentId] = list;
+                }
+
+                list.Add(existing);
+            }
         }
 
         /// <summary>Stage 3A: classify the ceiling over a space and prepare its layout frame.</summary>
@@ -447,18 +487,12 @@ namespace FireDetectionLayout.Core.Solver
             }
 
             var existing = Snapshot.ExistingDevices.Where(d => ctx.Covers(d.Location)).ToList();
-            int foreign = existing.Count(d => !d.IsToolOwned);
-            if (foreign > 0)
-            {
-                ctx.BaseStatus = CompartmentStatus.Amber;
-                ctx.BaseNotes.Add($"{foreign} existing fire device(s) already in compartment.");
-            }
-
-            if (existing.Count > foreign)
-            {
-                ctx.BaseNotes.Add(
-                    $"{existing.Count - foreign} device(s) from an earlier run of this tool are in this space.");
-            }
+            int captured = existing.Count(d => d.ResolveRole().HasValue);
+            int otherExisting = existing.Count - captured;
+            if (captured > 0)
+                ctx.BaseNotes.Add($"{captured} existing detector/speaker(s) captured at current model positions.");
+            if (otherExisting > 0)
+                ctx.BaseNotes.Add($"{otherExisting} other existing fire device(s) in compartment.");
 
             if (analysis.Kind == CeilingKind.ExposedOrNone && ctx.BaseStatus == CompartmentStatus.Green)
                 ctx.BaseStatus = CompartmentStatus.Amber;
@@ -621,7 +655,7 @@ namespace FireDetectionLayout.Core.Solver
                 : 0;
         }
 
-        private void SolveAll(bool resetVariants)
+        private void SolveAll(bool resetVariants, bool useExisting)
         {
             if (resetVariants)
             {
@@ -630,11 +664,11 @@ namespace FireDetectionLayout.Core.Solver
             }
 
             // Spaces are independent, so a whole level solves in parallel.
-            Parallel.ForEach(_contexts, SolveCompartment);
+            Parallel.ForEach(_contexts, ctx => SolveCompartment(ctx, useExisting));
             RebuildPlan();
         }
 
-        private void SolveCompartment(CompartmentContext ctx)
+        private void SolveCompartment(CompartmentContext ctx, bool useExisting = false)
         {
             var compartment = ctx.Compartment;
             ctx.Devices.Clear();
@@ -644,6 +678,12 @@ namespace FireDetectionLayout.Core.Solver
             compartment.IsUserModified = false;
             compartment.LayoutDescription = string.Empty;
             compartment.VariantCount = 0;
+
+            if (useExisting && TryLoadExistingDevices(ctx))
+            {
+                Verify(ctx, autoApprove: true);
+                return;
+            }
 
             try
             {
@@ -662,6 +702,64 @@ namespace FireDetectionLayout.Core.Solver
 
             Verify(ctx, autoApprove: true);
         }
+
+        /// <summary>
+        /// Seeds a space from its existing Revit devices at their exact current positions so manual
+        /// adjustments are preserved across runs instead of being overwritten by a fresh grid.
+        /// </summary>
+        private bool TryLoadExistingDevices(CompartmentContext ctx)
+        {
+            var compartment = ctx.Compartment;
+            if (!_existingByCompartment.TryGetValue(compartment.CompartmentId, out var existing) ||
+                existing.Count == 0)
+                return false;
+
+            var matched = existing
+                .Select(e => (Device: e, Role: e.ResolveRole()))
+                .Where(item => item.Role.HasValue && IsRoleEnabled(item.Role.Value))
+                .ToList();
+            if (matched.Count == 0)
+                return false;
+
+            // If the existing space uses heat detectors (and no smoke detectors), verify against heat rules.
+            if (!ctx.HasUserDetectorKindOverride &&
+                matched.Any(m => m.Role == DeviceRole.HeatDetector) &&
+                !matched.Any(m => m.Role == DeviceRole.SmokeDetector))
+            {
+                compartment.DetectorKind = DeviceRole.HeatDetector;
+            }
+
+            foreach (var (source, role) in matched)
+            {
+                var location = new Point2D(source.Location.X, source.Location.Y);
+                var device = new ProposedDevice
+                {
+                    CompartmentId = compartment.CompartmentId,
+                    Role = role!.Value,
+                    Location = location,
+                    OriginalLocation = new Point2D(source.Location.X, source.Location.Y),
+                    ExistingElementId = source.ElementId,
+                    ElevationMm = source.ElevationMm,
+                    RotationDegrees = source.RotationDegrees,
+                    IsManual = true
+                };
+
+                string note = source.IsToolOwned
+                    ? "Existing device from an earlier run."
+                    : "Existing device in model.";
+                RefreshDeviceHosting(ctx, device, note, preservePlacement: true);
+                ctx.Devices.Add(device);
+            }
+
+            compartment.IsUserModified = true;
+            compartment.LayoutDescription = "existing devices in model";
+            return true;
+        }
+
+        private bool IsRoleEnabled(DeviceRole role) =>
+            role == DeviceRole.EwisSpeaker
+                ? Profile.Layout.PlaceSpeakers
+                : Profile.Layout.PlaceDetectors;
 
         /// <summary>Stage 2 and 3B: choose a grid layout and turn its nodes into hosted devices.</summary>
         private void BuildLayout(CompartmentContext ctx, bool detectors, bool speakers)
@@ -843,22 +941,31 @@ namespace FireDetectionLayout.Core.Solver
         }
 
         /// <summary>Stage 3B: resolve the ceiling a device hangs from, its height and any MEP clash.</summary>
-        private void RefreshDeviceHosting(CompartmentContext ctx, ProposedDevice device, string? leadingNote)
+        private void RefreshDeviceHosting(
+            CompartmentContext ctx,
+            ProposedDevice device,
+            string? leadingNote,
+            bool preservePlacement = false)
         {
             var compartment = ctx.Compartment;
             var notes = new List<string>();
             if (!string.IsNullOrEmpty(leadingNote))
                 notes.Add(leadingNote!);
 
+            bool keepExisting = preservePlacement || !string.IsNullOrEmpty(device.ExistingElementId);
+            double existingElevation = device.ElevationMm;
+            double existingRotation = device.RotationDegrees;
+
             var tileZone = FindTileModule(ctx, device.Location);
             device.WasSnappedToTile = tileZone != null;
-            device.RotationDegrees = ctx.Frame.AngleDegrees;
+            device.RotationDegrees = keepExisting ? existingRotation : ctx.Frame.AngleDegrees;
 
             if (tileZone != null)
             {
                 device.HostCeilingElementId = tileZone.Ceiling.ElementId;
                 device.HostCeilingKind = CeilingKind.SuspendedTile;
-                device.ElevationMm = Math.Round(tileZone.Ceiling.UndersideElevationMm, 1);
+                if (!keepExisting || existingElevation <= 0.0)
+                    device.ElevationMm = Math.Round(tileZone.Ceiling.UndersideElevationMm, 1);
                 notes.Add(tileZone.Grid.IsOriginVerified
                     ? "On tile centre."
                     : "On pattern-grid tile centre (origin unverified - confirm).");
@@ -867,7 +974,8 @@ namespace FireDetectionLayout.Core.Solver
             {
                 device.HostCeilingElementId = ctx.Ceiling.PrimarySoffit?.ElementId;
                 device.HostCeilingKind = CeilingKind.ExposedOrNone;
-                device.ElevationMm = compartment.CeilingElevationMm;
+                if (!keepExisting || existingElevation <= 0.0)
+                    device.ElevationMm = compartment.CeilingElevationMm;
                 notes.Add(ctx.Ceiling.PrimarySoffit != null
                     ? "Placed on exposed soffit (no ceiling) - confirm mounting."
                     : "Placed at fallback elevation (no ceiling/soffit) - confirm mounting.");
@@ -885,9 +993,12 @@ namespace FireDetectionLayout.Core.Solver
 
                 device.HostCeilingElementId = host?.Ceiling.ElementId ?? ctx.Ceiling.PrimaryCeiling?.ElementId;
                 device.HostCeilingKind = CeilingKind.Plasterboard;
-                device.ElevationMm = host != null
-                    ? Math.Round(host.Ceiling.UndersideElevationMm, 1)
-                    : compartment.CeilingElevationMm;
+                if (!keepExisting || existingElevation <= 0.0)
+                {
+                    device.ElevationMm = host != null
+                        ? Math.Round(host.Ceiling.UndersideElevationMm, 1)
+                        : compartment.CeilingElevationMm;
+                }
                 notes.Add(ctx.TileZones.Count > 0
                     ? "Placed off the tile field to maintain wall reach."
                     : "Aligned to room grid.");

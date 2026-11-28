@@ -134,8 +134,50 @@ namespace FireDetectionLayout.Core.Models
         public string ElementId { get; set; } = string.Empty;
         public string FamilyName { get; set; } = string.Empty;
         public string TypeName { get; set; } = string.Empty;
+        public DeviceRole? Role { get; set; }
         public Point2D Location { get; set; } = new Point2D();
         public double ElevationMm { get; set; }
+        public double RotationDegrees { get; set; }
         public bool IsToolOwned { get; set; }
+
+        /// <summary>Returns the explicit role if known, or infers it from family/type naming.</summary>
+        public DeviceRole? ResolveRole() => Role ?? InferRole(FamilyName, TypeName);
+
+        /// <summary>
+        /// Infers whether an existing Revit fire/communication family is a ceiling detector or speaker.
+        /// Non-detector fire alarm devices (MCPs, FIPs, strobes, isolators, etc.) return null.
+        /// </summary>
+        public static DeviceRole? InferRole(string? familyName, string? typeName)
+        {
+            string text = $"{familyName} {typeName}".ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(text))
+                return null;
+
+            // Exclude non-ceiling / non-detection fire alarm equipment.
+            string[] ignored =
+            {
+                "manual", "call point", "mcp", "break glass", "panel", "fip", "mimic",
+                "strobe", "beacon", "isolator", "module", "relay", "interface",
+                "remote indicator", "duct", "beam", "aspirat", "flame", "gas"
+            };
+            foreach (string word in ignored)
+            {
+                if (text.Contains(word))
+                    return null;
+            }
+
+            if (text.Contains("heat") || text.Contains("thermal"))
+                return DeviceRole.HeatDetector;
+
+            if (text.Contains("speaker") || text.Contains("ewis") || text.Contains("sounder") ||
+                text.Contains("occupant warning") || text.Contains("ows") || text.Contains("horn"))
+                return DeviceRole.EwisSpeaker;
+
+            if (text.Contains("smoke") || text.Contains("photo") || text.Contains("optical") ||
+                text.Contains("multi-sensor") || text.Contains("multisensor") || text.Contains("detector"))
+                return DeviceRole.SmokeDetector;
+
+            return null;
+        }
     }
 }

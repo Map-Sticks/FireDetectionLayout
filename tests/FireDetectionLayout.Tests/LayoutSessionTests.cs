@@ -453,6 +453,75 @@ namespace FireDetectionLayout.Tests
         }
 
         [Fact]
+        public void Analyze_CapturesExistingDevicesAtExactPositionsAndAllowsMovingThem()
+        {
+            var snapshot = new SnapshotBuilder()
+                .AddRoom("101", "Office", 0, 0, 6000, 5000, "600x600 Acoustic Tile", 600, 600)
+                .Snapshot;
+            // Deliberately off-centre and off-tile (2137, 2612) to verify it is NOT auto-moved or snapped.
+            snapshot.ExistingDevices.Add(new ExistingFireDevice
+            {
+                ElementId = "EX-101",
+                FamilyName = "Smoke Detector",
+                TypeName = "Photoelectric",
+                Role = DeviceRole.SmokeDetector,
+                Location = new Point2D(2137, 2612),
+                ElevationMm = 2680,
+                RotationDegrees = 15,
+                IsToolOwned = true
+            });
+
+            var session = new LayoutSession(snapshot);
+            var compartment = Assert.Single(session.Plan.Compartments);
+            var device = Assert.Single(session.Plan.Devices);
+
+            Assert.Equal("EX-101", device.ExistingElementId);
+            Assert.Equal(2137, device.Location.X, 2);
+            Assert.Equal(2612, device.Location.Y, 2);
+            Assert.Equal(2680, device.ElevationMm, 1);
+            Assert.Equal(15, device.RotationDegrees, 1);
+            Assert.False(device.HasMovedFromOriginal());
+            Assert.True(device.IsManual);
+            Assert.True(compartment.IsUserModified);
+
+            // Moving the captured device preserves its ExistingElementId and marks it as moved.
+            Assert.True(session.MoveDevice(device.DeviceId, new Point2D(3310, 2710), snap: true));
+            Assert.Equal("EX-101", device.ExistingElementId);
+            Assert.Equal(3300, device.Location.X, 1);
+            Assert.Equal(2700, device.Location.Y, 1);
+            Assert.Equal(2137, device.OriginalLocation!.X, 2);
+            Assert.Equal(2612, device.OriginalLocation.Y, 2);
+            Assert.True(device.HasMovedFromOriginal());
+            Assert.Equal(CompartmentStatus.Green, compartment.Status);
+
+            // Explicit regenerate replaces the captured device with a fresh solver layout.
+            Assert.True(session.RegenerateCompartment(compartment.CompartmentId));
+            var regenerated = Assert.Single(session.Plan.Devices);
+            Assert.Null(regenerated.ExistingElementId);
+        }
+
+        [Fact]
+        public void Analyze_IgnoresNonDetectorFireAlarmEquipmentWhenCapturingExistingDevices()
+        {
+            var snapshot = new SnapshotBuilder()
+                .AddRoom("101", "Corridor", 0, 0, 6000, 3000)
+                .Snapshot;
+            snapshot.ExistingDevices.Add(new ExistingFireDevice
+            {
+                ElementId = "MCP-1",
+                FamilyName = "Fire Alarm Manual Call Point",
+                TypeName = "Break Glass Red",
+                Location = new Point2D(1000, 1500),
+                ElevationMm = 1400
+            });
+
+            var session = new LayoutSession(snapshot);
+            var device = Assert.Single(session.Plan.Devices);
+            Assert.Null(device.ExistingElementId);
+            Assert.Equal(DeviceRole.SmokeDetector, device.Role);
+        }
+
+        [Fact]
         public void SnapshotSerializer_RoundTripsARuleProfileWithoutDuplicatingItsKeywordLists()
         {
             var profile = RuleProfile.CreateAs1670Default();

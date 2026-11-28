@@ -101,6 +101,7 @@ namespace FireDetectionLayout.Core.Geometry
             }
 
             var snapped = SnapEndpoints(activeSegments, rules.WallClosureToleranceMm);
+            snapped = SnapTJunctions(snapped, result.ActiveWalls, rules.WallClosureToleranceMm);
             var lines = new List<NetTopologySuite.Geometries.Geometry>(snapped.Count);
             foreach (var seg in snapped)
             {
@@ -233,6 +234,155 @@ namespace FireDetectionLayout.Core.Geometry
                 output.Add(new Segment2D(Snap(seg.Start), Snap(seg.End)));
             }
             return output;
+        }
+
+        /// <summary>
+        /// Closes T-junctions where a wall's centreline stops at the finish face of a perpendicular
+        /// wall (common across linked models and unjoined partitions). Only dangling endpoints are
+        /// extended, and snap distance is capped so real openings/doorways are never bridged.
+        /// </summary>
+        private static List<Segment2D> SnapTJunctions(
+            List<Segment2D> segments,
+            IReadOnlyList<WallBarrier> activeWalls,
+            double toleranceMm)
+        {
+            if (toleranceMm <= 0.0 || segments.Count < 2)
+                return segments;
+
+            double maxSnapCap = Math.Max(toleranceMm, 300.0);
+            int n = segments.Count;
+            var minX = new double[n];
+            var maxX = new double[n];
+            var minY = new double[n];
+            var maxY = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                var s = segments[i];
+                minX[i] = Math.Min(s.Start.X, s.End.X);
+                maxX[i] = Math.Max(s.Start.X, s.End.X);
+                minY[i] = Math.Min(s.Start.Y, s.End.Y);
+                maxY[i] = Math.Max(s.Start.Y, s.End.Y);
+            }
+
+            Point2D SnapFreeEnd(int i, Point2D p, Point2D otherEnd)
+            {
+                if (p.DistanceTo(otherEnd) < 1.0)
+                    return p;
+
+                // Already touching another wall segment -> not a dangling endpoint.
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == i) continue;
+                    if (p.X < minX[j] - 1.5 || p.X > maxX[j] + 1.5 ||
+                        p.Y < minY[j] - 1.5 || p.Y > maxY[j] + 1.5)
+                        continue;
+
+                    if (DistancePointToSegment(p, segments[j], out _) <= 1.0)
+                        return p;
+                }
+
+                double myThickness = i < activeWalls.Count ? activeWalls[i].ThicknessMm : 0.0;
+                Point2D? bestRay = null;
+                double bestRayDist = double.MaxValue;
+                Point2D? bestProj = null;
+                double bestProjDist = double.MaxValue;
+
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == i) continue;
+                    if (p.X < minX[j] - maxSnapCap || p.X > maxX[j] + maxSnapCap ||
+                        p.Y < minY[j] - maxSnapCap || p.Y > maxY[j] + maxSnapCap)
+                        continue;
+
+                    double otherThickness = j < activeWalls.Count ? activeWalls[j].ThicknessMm : 0.0;
+                    double wallAllowance = (myThickness + otherThickness) * 0.5 + 25.0;
+                    double snapTol = Math.Min(Math.Max(toleranceMm, wallAllowance), maxSnapCap);
+
+                    if (TryRayIntersectSegment(otherEnd, p, segments[j], snapTol, out var rayHit, out double rayDist) &&
+                        rayDist < bestRayDist)
+                    {
+                        bestRayDist = rayDist;
+                        bestRay = rayHit;
+                    }
+
+                    double projDist = DistancePointToSegment(p, segments[j], out var projHit);
+                    if (projDist > 1e-3 && projDist <= snapTol && projDist < bestProjDist)
+                    {
+                        bestProjDist = projDist;
+                        bestProj = projHit;
+                    }
+                }
+
+                return bestRay ?? bestProj ?? p;
+            }
+
+            var output = new List<Segment2D>(n);
+            for (int i = 0; i < n; i++)
+            {
+                var s = segments[i];
+                var newStart = SnapFreeEnd(i, s.Start, s.End);
+                var newEnd = SnapFreeEnd(i, s.End, s.Start);
+                output.Add(new Segment2D(newStart, newEnd));
+            }
+            return output;
+        }
+
+        private static double DistancePointToSegment(Point2D p, Segment2D seg, out Point2D closest)
+        {
+            double dx = seg.End.X - seg.Start.X;
+            double dy = seg.End.Y - seg.Start.Y;
+            double lenSq = dx * dx + dy * dy;
+            if (lenSq < 1e-9)
+            {
+                closest = seg.Start;
+                return p.DistanceTo(seg.Start);
+            }
+
+            double t = ((p.X - seg.Start.X) * dx + (p.Y - seg.Start.Y) * dy) / lenSq;
+            if (t < 0.0) t = 0.0;
+            else if (t > 1.0) t = 1.0;
+
+            closest = new Point2D(seg.Start.X + t * dx, seg.Start.Y + t * dy);
+            return p.DistanceTo(closest);
+        }
+
+        private static bool TryRayIntersectSegment(
+            Point2D origin,
+            Point2D tip,
+            Segment2D target,
+            double maxExtendMm,
+            out Point2D hit,
+            out double distanceMm)
+        {
+            hit = new Point2D();
+            distanceMm = 0.0;
+
+            double rdx = tip.X - origin.X;
+            double rdy = tip.Y - origin.Y;
+            double rLen = Math.Sqrt(rdx * rdx + rdy * rdy);
+            if (rLen < 1e-6)
+                return false;
+
+            double ux = rdx / rLen;
+            double uy = rdy / rLen;
+
+            double sdx = target.End.X - target.Start.X;
+            double sdy = target.End.Y - target.Start.Y;
+            double denom = ux * sdy - uy * sdx;
+            if (Math.Abs(denom) < 1e-6)
+                return false;
+
+            double qpx = target.Start.X - tip.X;
+            double qpy = target.Start.Y - tip.Y;
+            double t = (qpx * sdy - qpy * sdx) / denom;
+            double u = (qpx * uy - qpy * ux) / denom;
+
+            if (t <= 1e-3 || t > maxExtendMm || u < -1e-6 || u > 1.0 + 1e-6)
+                return false;
+
+            hit = new Point2D(tip.X + t * ux, tip.Y + t * uy);
+            distanceMm = t;
+            return true;
         }
 
         public static Polygon ToNtsPolygon(Polygon2D poly)

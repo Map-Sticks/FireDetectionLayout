@@ -324,10 +324,17 @@ namespace FireDetectionLayout.Preview
                 dc.DrawRectangle(null, pen, new Rect(box.MinX, box.MinY, box.Width, box.Height));
             }
 
+            var capturedIds = new HashSet<string>(
+                level.Plan.Devices
+                    .Where(d => !string.IsNullOrEmpty(d.ExistingElementId))
+                    .Select(d => d.ExistingElementId!),
+                StringComparer.Ordinal);
             var existingPen = FrozenPen(ExistingBrush, 1.5 * pixel);
             double half = SymbolRadius * 0.7 * pixel;
             foreach (var existing in level.Snapshot.ExistingDevices)
             {
+                if (capturedIds.Contains(existing.ElementId))
+                    continue;
                 var p = existing.Location;
                 dc.DrawLine(existingPen, new Point(p.X - half, p.Y - half), new Point(p.X + half, p.Y + half));
                 dc.DrawLine(existingPen, new Point(p.X - half, p.Y + half), new Point(p.X + half, p.Y - half));
@@ -395,6 +402,25 @@ namespace FireDetectionLayout.Preview
                 var members = pair.ToList();
                 if (members.Count == 2)
                     dc.DrawLine(pairPen, Position(members[0]), Position(members[1]));
+            }
+
+            // Dashed trail from the original Revit position when an existing device has been moved.
+            var movedPen = new Pen(ExistingBrush, 1.2) { DashStyle = new DashStyle(new[] { 4.0, 3.0 }, 0) };
+            movedPen.Freeze();
+            foreach (var device in level.Plan.Devices)
+            {
+                if (device.IsExcluded || string.IsNullOrEmpty(device.ExistingElementId) || device.OriginalLocation == null)
+                    continue;
+                var currentLocation = ReferenceEquals(device, _pressedDevice) && _dragLocation != null
+                    ? _dragLocation
+                    : device.Location;
+                if (currentLocation.DistanceTo(device.OriginalLocation) <= 1.0)
+                    continue;
+
+                var origin = ToScreen(device.OriginalLocation);
+                var current = ToScreen(currentLocation);
+                dc.DrawLine(movedPen, origin, current);
+                dc.DrawEllipse(Brushes.White, FrozenPen(ExistingBrush, 1.2), origin, 3.5, 3.5);
             }
 
             foreach (var device in level.Plan.Devices)

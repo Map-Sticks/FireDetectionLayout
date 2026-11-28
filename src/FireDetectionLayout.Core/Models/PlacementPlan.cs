@@ -139,7 +139,24 @@ namespace FireDetectionLayout.Core.Models
         /// <summary>True when the user moved or added this device, or it came from an imported plan.</summary>
         public bool IsManual { get; set; }
 
+        /// <summary>
+        /// Revit element id of the existing device this item represents, or null for a newly proposed device.
+        /// When set, committing moves or removes the existing element instead of placing a duplicate.
+        /// </summary>
+        public string? ExistingElementId { get; set; }
+
+        /// <summary>
+        /// Position of the existing device when captured from the model. Used on commit to skip
+        /// untouched elements and move only those the user adjusted.
+        /// </summary>
+        public Point2D? OriginalLocation { get; set; }
+
         public string Notes { get; set; } = string.Empty;
+
+        public bool HasMovedFromOriginal(double toleranceMm = 1.0) =>
+            !string.IsNullOrEmpty(ExistingElementId) &&
+            OriginalLocation != null &&
+            Location.DistanceTo(OriginalLocation) > toleranceMm;
     }
 
     public sealed class PlacementSummary
