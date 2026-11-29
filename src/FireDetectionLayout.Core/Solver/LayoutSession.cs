@@ -30,8 +30,6 @@ namespace FireDetectionLayout.Core.Solver
         private readonly List<CompartmentContext> _contexts = new List<CompartmentContext>();
         private readonly Dictionary<string, CompartmentContext> _byId =
             new Dictionary<string, CompartmentContext>(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<ExistingFireDevice>> _existingByCompartment =
-            new Dictionary<string, List<ExistingFireDevice>>(StringComparer.Ordinal);
 
         public LayoutSession(SceneSnapshot snapshot, RuleProfile? profile = null, LayoutSession? previous = null)
         {
@@ -51,7 +49,7 @@ namespace FireDetectionLayout.Core.Solver
             DiscoverCompartments();
             if (previous != null)
                 CarryOverUserChoices(previous);
-            SolveAll(resetVariants: false, useExisting: true);
+            SolveAll(resetVariants: false);
         }
 
         public SceneSnapshot Snapshot { get; }
@@ -101,11 +99,11 @@ namespace FireDetectionLayout.Core.Solver
         {
             foreach (var ctx in _contexts)
                 AdvanceVariant(ctx);
-            SolveAll(resetVariants: false, useExisting: false);
+            SolveAll(resetVariants: false);
         }
 
         /// <summary>Returns every space to its preferred layout and discards manual edits.</summary>
-        public void ResetAll() => SolveAll(resetVariants: true, useExisting: false);
+        public void ResetAll() => SolveAll(resetVariants: true);
 
         // ------------------------------------------------------------------ per-space actions
 
@@ -181,6 +179,29 @@ namespace FireDetectionLayout.Core.Solver
         }
 
         // ------------------------------------------------------------------ per-device actions
+
+        /// <summary>Changes one proposal in place; never retypes an existing Revit element.</summary>
+        public bool SwapDeviceRole(string deviceId, DeviceRole role)
+        {
+            if (!Enum.IsDefined(typeof(DeviceRole), role))
+                throw new ArgumentOutOfRangeException(nameof(role));
+            if (!TryFindDevice(deviceId, out var ctx, out var device) || device.IsExcluded ||
+                !string.IsNullOrEmpty(device.ExistingElementId) || device.Role == role)
+                return false;
+
+            if (device.PairId != null && device.Role.IsDetector() != role.IsDetector())
+            {
+                string pair = device.PairId;
+                foreach (var member in ctx.Devices.Where(d => d.PairId == pair))
+                    member.PairId = null;
+            }
+            device.Role = role;
+            device.IsManual = ctx.Compartment.IsUserModified = true;
+            RefreshDeviceHosting(ctx, device, $"Changed to {role.ToDisplayName()} in preview.");
+            Verify(ctx, autoApprove: false);
+            BuildSummary();
+            return true;
+        }
 
         /// <summary>Cancels (or restores) a single device. Cancelled devices are never placed.</summary>
         public bool SetDeviceExcluded(string deviceId, bool excluded)
@@ -337,7 +358,6 @@ namespace FireDetectionLayout.Core.Solver
                 ctx.Devices.Clear();
                 ctx.Devices.AddRange(entry.Value);
                 ctx.CurrentOption = null;
-                ctx.CurrentSpeakerOption = null;
                 ctx.SolveError = null;
                 compartment.IsUserModified = true;
                 compartment.VariantCount = 0;
@@ -439,39 +459,10 @@ namespace FireDetectionLayout.Core.Solver
                     DiscoveryNote = entry.DiscoveryNote
                 };
                 AnalyseCeiling(ctx);
-                ApplyRoomRules(ctx);
 
                 _contexts.Add(ctx);
                 _byId[compartment.CompartmentId] = ctx;
                 Plan.Compartments.Add(compartment);
-            }
-
-            AssignExistingDevices();
-        }
-
-        /// <summary>
-        /// Maps each existing ceiling detector or speaker in the snapshot to at most one compartment
-        /// so devices sitting on a shared boundary are never duplicated.
-        /// </summary>
-        private void AssignExistingDevices()
-        {
-            _existingByCompartment.Clear();
-            foreach (var existing in Snapshot.ExistingDevices)
-            {
-                if (!existing.ResolveRole().HasValue)
-                    continue;
-
-                var owner = _contexts.FirstOrDefault(c => c.Covers(existing.Location));
-                if (owner == null)
-                    continue;
-
-                if (!_existingByCompartment.TryGetValue(owner.Compartment.CompartmentId, out var list))
-                {
-                    list = new List<ExistingFireDevice>();
-                    _existingByCompartment[owner.Compartment.CompartmentId] = list;
-                }
-
-                list.Add(existing);
             }
         }
 
@@ -516,13 +507,9 @@ namespace FireDetectionLayout.Core.Solver
                     $"Ceiling height ({heightMm:F0} mm) exceeds standard flat-ceiling limit; verify AS 1670.1 derating.");
             }
 
-            var existing = Snapshot.ExistingDevices.Where(d => ctx.Covers(d.Location)).ToList();
-            int captured = existing.Count(d => d.ResolveRole().HasValue);
-            int otherExisting = existing.Count - captured;
-            if (captured > 0)
-                ctx.BaseNotes.Add($"{captured} existing detector/speaker(s) captured at current model positions.");
-            if (otherExisting > 0)
-                ctx.BaseNotes.Add($"{otherExisting} other existing fire device(s) in compartment.");
+            int existing = Snapshot.ExistingDevices.Count(d => ctx.Covers(d.Location));
+            if (existing > 0)
+                ctx.BaseNotes.Add($"{existing} existing fire device(s) in compartment (model context only).");
 
             if (compartment.RequiresCeilingReview && ctx.BaseStatus == CompartmentStatus.Green)
                 ctx.BaseStatus = CompartmentStatus.Amber;
@@ -601,43 +588,6 @@ namespace FireDetectionLayout.Core.Solver
             ctx.Options = null;
         }
 
-        private void ApplyRoomRules(CompartmentContext ctx)
-        {
-            var compartment = ctx.Compartment;
-            var rules = Profile.RoomRules;
-            string names = string.Join(" ", compartment.RoomNames);
-
-            bool excluded = RoomTypeRules.MatchesAny(names, rules.ExcludeKeywords) &&
-                            !RoomTypeRules.MatchesAny(names, rules.ExcludeExceptionKeywords);
-            bool detectorOnly = RoomTypeRules.MatchesAny(names, rules.DetectorOnlyKeywords);
-            bool speakerOnly = RoomTypeRules.MatchesAny(names, rules.SpeakerOnlyKeywords);
-            bool heat = RoomTypeRules.MatchesAny(names, Profile.HeatDetection.RoomKeywords);
-
-            ctx.RuleNotes.Clear();
-            ctx.DefaultIncludeDetectors = !excluded && !(speakerOnly && !detectorOnly);
-            ctx.DefaultIncludeSpeakers = !excluded && !(detectorOnly && !speakerOnly);
-            ctx.DefaultDetectorKind = heat ? DeviceRole.HeatDetector : Profile.Layout.DefaultDetectorKind;
-
-            if (excluded)
-                ctx.RuleNotes.Add("Excluded by room-type rule.");
-            else if (!ctx.DefaultIncludeDetectors)
-                ctx.RuleNotes.Add("Detectors omitted by room-type rule (speaker only).");
-            else if (!ctx.DefaultIncludeSpeakers && Profile.Layout.PlaceSpeakers)
-                ctx.RuleNotes.Add("Speakers omitted by room-type rule (detector only).");
-
-            if (heat && Profile.Layout.DefaultDetectorKind != DeviceRole.HeatDetector)
-                ctx.RuleNotes.Add("Heat detection assigned by room-type rule.");
-
-            if (!ctx.HasUserDeviceOverride)
-            {
-                compartment.IncludeDetectors = ctx.DefaultIncludeDetectors;
-                compartment.IncludeSpeakers = ctx.DefaultIncludeSpeakers;
-            }
-
-            if (!ctx.HasUserDetectorKindOverride)
-                compartment.DetectorKind = ctx.DefaultDetectorKind;
-        }
-
         /// <summary>Keeps the user's per-space choices when the same level is solved again.</summary>
         private void CarryOverUserChoices(LayoutSession previous)
         {
@@ -680,8 +630,7 @@ namespace FireDetectionLayout.Core.Solver
 
         // ------------------------------------------------------------------ solving
 
-        private bool WantsDetectors(CompartmentContext ctx) =>
-            Profile.Layout.PlaceDetectors && ctx.Compartment.IncludeDetectors;
+        private static bool WantsDetectors(CompartmentContext ctx) => ctx.Compartment.IncludeDetectors;
 
         private bool WantsSpeakers(CompartmentContext ctx) =>
             Profile.Layout.PlaceSpeakers && ctx.Compartment.IncludeSpeakers;
@@ -694,7 +643,7 @@ namespace FireDetectionLayout.Core.Solver
                 : 0;
         }
 
-        private void SolveAll(bool resetVariants, bool useExisting)
+        private void SolveAll(bool resetVariants)
         {
             if (resetVariants)
             {
@@ -703,26 +652,19 @@ namespace FireDetectionLayout.Core.Solver
             }
 
             // Spaces are independent, so a whole level solves in parallel.
-            Parallel.ForEach(_contexts, ctx => SolveCompartment(ctx, useExisting));
+            Parallel.ForEach(_contexts, SolveCompartment);
             RebuildPlan();
         }
 
-        private void SolveCompartment(CompartmentContext ctx, bool useExisting = false)
+        private void SolveCompartment(CompartmentContext ctx)
         {
             var compartment = ctx.Compartment;
             ctx.Devices.Clear();
             ctx.CurrentOption = null;
-            ctx.CurrentSpeakerOption = null;
             ctx.SolveError = null;
             compartment.IsUserModified = false;
             compartment.LayoutDescription = string.Empty;
             compartment.VariantCount = 0;
-
-            if (useExisting && TryLoadExistingDevices(ctx))
-            {
-                Verify(ctx, autoApprove: true);
-                return;
-            }
 
             try
             {
@@ -742,127 +684,36 @@ namespace FireDetectionLayout.Core.Solver
             Verify(ctx, autoApprove: true);
         }
 
-        /// <summary>
-        /// Seeds a space from its existing Revit devices at their exact current positions so manual
-        /// adjustments are preserved across runs instead of being overwritten by a fresh grid.
-        /// </summary>
-        private bool TryLoadExistingDevices(CompartmentContext ctx)
-        {
-            var compartment = ctx.Compartment;
-            if (!_existingByCompartment.TryGetValue(compartment.CompartmentId, out var existing) ||
-                existing.Count == 0)
-                return false;
-
-            var matched = existing
-                .Select(e => (Device: e, Role: e.ResolveRole()))
-                .Where(item => item.Role.HasValue && IsRoleEnabled(item.Role.Value))
-                .ToList();
-            if (matched.Count == 0)
-                return false;
-
-            // If the existing space uses heat detectors (and no smoke detectors), verify against heat rules.
-            if (!ctx.HasUserDetectorKindOverride &&
-                matched.Any(m => m.Role == DeviceRole.HeatDetector) &&
-                !matched.Any(m => m.Role == DeviceRole.SmokeDetector))
-            {
-                compartment.DetectorKind = DeviceRole.HeatDetector;
-            }
-
-            foreach (var (source, role) in matched)
-            {
-                var location = new Point2D(source.Location.X, source.Location.Y);
-                var device = new ProposedDevice
-                {
-                    CompartmentId = compartment.CompartmentId,
-                    Role = role!.Value,
-                    Location = location,
-                    OriginalLocation = new Point2D(source.Location.X, source.Location.Y),
-                    ExistingElementId = source.ElementId,
-                    ElevationMm = source.ElevationMm,
-                    RotationDegrees = source.RotationDegrees,
-                    IsManual = true
-                };
-
-                string note = source.IsToolOwned
-                    ? "Existing device from an earlier run."
-                    : "Existing device in model.";
-                RefreshDeviceHosting(ctx, device, note, preservePlacement: true);
-                ctx.Devices.Add(device);
-            }
-
-            compartment.IsUserModified = true;
-            compartment.LayoutDescription = "existing devices in model";
-            return true;
-        }
-
-        private bool IsRoleEnabled(DeviceRole role) =>
-            role == DeviceRole.EwisSpeaker
-                ? Profile.Layout.PlaceSpeakers
-                : Profile.Layout.PlaceDetectors;
-
         /// <summary>Stage 2 and 3B: choose a grid layout and turn its nodes into hosted devices.</summary>
         private void BuildLayout(CompartmentContext ctx, bool detectors, bool speakers)
         {
             var compartment = ctx.Compartment;
-            bool independent = detectors && speakers &&
-                               Profile.Ewis.LayoutMode == SpeakerLayoutMode.IndependentGrid;
-            string signature = $"{detectors}|{speakers}|{compartment.DetectorKind}|{independent}";
+            var content = !speakers ? NodeContent.DetectorOnly : detectors ? NodeContent.Pair : NodeContent.SpeakerOnly;
+            string signature = $"{content}|{compartment.DetectorKind}";
             if (ctx.Options == null || ctx.OptionsSignature != signature)
             {
-                var content = independent || !speakers
-                    ? NodeContent.DetectorOnly
-                    : detectors ? NodeContent.Pair : NodeContent.SpeakerOnly;
                 ctx.Options = GridLayoutSolver.BuildOptions(CreateRequest(ctx, content));
-                ctx.SpeakerOptions = independent
-                    ? GridLayoutSolver.BuildOptions(CreateRequest(ctx, NodeContent.SpeakerOnly))
-                    : null;
                 ctx.OptionsSignature = signature;
             }
 
-            int primaryCount = ctx.Options.Count;
-            int speakerCount = ctx.SpeakerOptions?.Count ?? 0;
-            compartment.VariantCount = Math.Max(primaryCount, speakerCount);
+            compartment.VariantCount = ctx.Options.Count;
             if (compartment.VariantCount == 0)
                 return;
 
             int variant = compartment.VariantIndex % compartment.VariantCount;
             compartment.VariantIndex = variant;
 
-            var descriptions = new List<string>();
-            if (primaryCount > 0)
+            var option = ctx.Options[variant];
+            ctx.CurrentOption = option;
+            compartment.LayoutDescription = option.Description;
+            foreach (var node in option.Nodes)
             {
-                var option = ctx.Options[variant % primaryCount];
-                ctx.CurrentOption = option;
-                descriptions.Add(option.Description);
-                foreach (var node in option.Nodes)
-                {
-                    string? pairId = node.Detector != null && node.Speaker != null ? NewId() : null;
-                    if (node.Detector != null)
-                        ctx.Devices.Add(CreateDevice(ctx, compartment.DetectorKind, node.Detector, pairId));
-                    if (node.Speaker != null)
-                        ctx.Devices.Add(CreateDevice(ctx, DeviceRole.EwisSpeaker, node.Speaker, pairId));
-                }
+                string? pairId = node.Detector != null && node.Speaker != null ? NewId() : null;
+                if (node.Detector != null)
+                    ctx.Devices.Add(CreateDevice(ctx, compartment.DetectorKind, node.Detector, pairId));
+                if (node.Speaker != null)
+                    ctx.Devices.Add(CreateDevice(ctx, DeviceRole.EwisSpeaker, node.Speaker, pairId));
             }
-
-            if (independent && speakerCount > 0)
-            {
-                var option = ctx.SpeakerOptions![variant % speakerCount];
-                ctx.CurrentSpeakerOption = option;
-                descriptions.Add("speakers: " + option.Description);
-                foreach (var node in option.Nodes)
-                {
-                    if (node.Speaker != null)
-                        ctx.Devices.Add(CreateDevice(ctx, DeviceRole.EwisSpeaker, node.Speaker, null));
-                }
-
-                SeparateCoincidentDevices(ctx);
-            }
-            else
-            {
-                ctx.CurrentSpeakerOption = null;
-            }
-
-            compartment.LayoutDescription = string.Join("; ", descriptions);
         }
 
         private SolveRequest CreateRequest(CompartmentContext ctx, NodeContent content) => new SolveRequest
@@ -876,94 +727,6 @@ namespace FireDetectionLayout.Core.Solver
             PreferFullTiles = Profile.Layout.PreferFullTiles
         };
 
-        /// <summary>
-        /// Independent detector and speaker grids can land on the same spot. One of the two is then
-        /// shifted beside the other - whichever move keeps its own coverage compliant - so they read
-        /// as a deliberate pair.
-        /// </summary>
-        private void SeparateCoincidentDevices(CompartmentContext ctx)
-        {
-            double separation = Math.Max(200.0, Profile.Ewis.PairedDeviceOffsetMm);
-            var detectorSpec = Profile.GetSpacing(ctx.Compartment.DetectorKind);
-            var speakerSpec = Profile.GetSpacing(DeviceRole.EwisSpeaker);
-            var detectors = ctx.Devices.Where(d => d.Role.IsDetector()).ToList();
-            var speakers = ctx.Devices.Where(d => d.Role == DeviceRole.EwisSpeaker).ToList();
-
-            foreach (var speaker in speakers)
-            {
-                var detector = detectors
-                    .OrderBy(d => d.Location.DistanceTo(speaker.Location))
-                    .FirstOrDefault();
-                if (detector == null || detector.Location.DistanceTo(speaker.Location) >= separation * 0.75)
-                    continue;
-
-                if (TryRelocateBeside(ctx, speaker, detector.Location, separation, speakers, speakerSpec) ||
-                    TryRelocateBeside(ctx, detector, speaker.Location, separation, detectors, detectorSpec))
-                {
-                    string pairId = detector.PairId ?? NewId();
-                    detector.PairId = pairId;
-                    speaker.PairId = pairId;
-                }
-            }
-        }
-
-        private bool TryRelocateBeside(
-            CompartmentContext ctx,
-            ProposedDevice moving,
-            Point2D anchor,
-            double separation,
-            IReadOnlyList<ProposedDevice> sameKind,
-            DeviceSpacing spec)
-        {
-            // On a tile ceiling whole-tile steps keep the moved device on a tile centre.
-            var zone = FindTileModule(ctx, anchor);
-            var steps = new List<(Point2D Axis, double Distance)>();
-            if (zone != null)
-            {
-                steps.Add((zone.AxisU, Math.Max(1.0, Math.Round(separation / zone.PitchU)) * zone.PitchU));
-                steps.Add((zone.AxisV, Math.Max(1.0, Math.Round(separation / zone.PitchV)) * zone.PitchV));
-                steps.Sort((a, b) => a.Distance.CompareTo(b.Distance));
-            }
-            else
-            {
-                steps.Add((ctx.Frame.LongAxis, separation));
-                steps.Add((ctx.Frame.ShortAxis, separation));
-            }
-
-            var original = moving.Location;
-            foreach (double requiredClearance in new[] { spec.MinWallClearanceMm, spec.HardMinWallClearanceMm })
-            {
-                foreach (var (axis, distance) in steps)
-                {
-                    foreach (double sign in new[] { 1.0, -1.0 })
-                    {
-                        var candidate = new Point2D(
-                            anchor.X + axis.X * distance * sign,
-                            anchor.Y + axis.Y * distance * sign);
-                        if (!ctx.Covers(candidate) || ctx.BoundaryDistance(candidate) < requiredClearance - 1e-6)
-                            continue;
-                        if (zone != null && !zone.Contains(candidate))
-                            continue;
-
-                        moving.Location = candidate;
-                        var positions = sameKind.Select(d => d.Location).ToList();
-                        bool compliant =
-                            GridLayoutSolver.CountUncovered(ctx, positions, spec, out _, stopAtFirstGap: true) == 0 &&
-                            GridLayoutSolver.MaxNearestNeighbourSpacing(positions) <=
-                            spec.MaxSpacingMm + GridLayoutSolver.ReachToleranceMm;
-                        if (compliant)
-                        {
-                            RefreshDeviceHosting(ctx, moving, null);
-                            return true;
-                        }
-
-                        moving.Location = original;
-                    }
-                }
-            }
-
-            return false;
-        }
         // ------------------------------------------------------------------ devices
 
         private ProposedDevice CreateDevice(CompartmentContext ctx, DeviceRole role, Point2D location, string? pairId)
@@ -1153,7 +916,6 @@ namespace FireDetectionLayout.Core.Solver
         {
             var compartment = ctx.Compartment;
             var notes = new List<string>(ctx.BaseNotes);
-            notes.AddRange(ctx.RuleNotes);
             var status = ctx.BaseStatus;
 
             void Raise(CompartmentStatus level, string note)
@@ -1193,8 +955,7 @@ namespace FireDetectionLayout.Core.Solver
             {
                 compartment.Status = CompartmentStatus.Skipped;
                 compartment.IsApprovedForPlacement = false;
-                if (ctx.RuleNotes.Count == 0)
-                    notes.Add(ctx.HasUserDeviceOverride ? "Excluded by user." : "No devices requested for this space.");
+                notes.Add(ctx.HasUserDeviceOverride ? "Excluded by user." : "No devices requested for this space.");
                 compartment.Notes = notes.Distinct().ToList();
                 return;
             }
@@ -1202,36 +963,37 @@ namespace FireDetectionLayout.Core.Solver
             if (ctx.SolveError != null)
                 Raise(CompartmentStatus.Red, ctx.SolveError);
 
-            if (!compartment.IsUserModified)
+            if (!compartment.IsUserModified && ctx.CurrentOption is LayoutOption option)
             {
-                foreach (var option in new[] { ctx.CurrentOption, ctx.CurrentSpeakerOption })
+                if (option.UsesMarginSpill)
                 {
-                    if (option == null)
-                        continue;
-                    if (option.UsesMarginSpill)
-                    {
-                        Raise(CompartmentStatus.Amber,
-                            "Tile-only placement cannot cover the full compartment; plasterboard margin spillover is required.");
-                    }
+                    Raise(CompartmentStatus.Amber,
+                        "Tile-only placement cannot cover the full compartment; plasterboard margin spillover is required.");
+                }
 
-                    if (!option.IsRegularGrid)
-                    {
-                        Raise(CompartmentStatus.Amber,
-                            "No regular grid covers this shape; a coverage-driven layout was used - review positions.");
-                    }
+                if (!option.IsRegularGrid)
+                {
+                    Raise(CompartmentStatus.Amber,
+                        "No regular grid covers this shape; a coverage-driven layout was used - review positions.");
                 }
             }
 
+            // After a manual edit, check the device kinds in the reviewed layout, not the generation defaults.
+            if (compartment.IsUserModified && ctx.Devices.Count > 0)
+            {
+                wantDetectors = ctx.Devices.Any(d => d.Role.IsDetector());
+                wantSpeakers = ctx.Devices.Any(d => d.Role == DeviceRole.EwisSpeaker);
+            }
             bool detectorsArePrimary = wantDetectors || detectors.Count > 0;
             if (detectorsArePrimary)
             {
-                VerifyRole(ctx, detectors, Profile.GetSpacing(compartment.DetectorKind), "Detector",
+                VerifyRole(ctx, detectors, "Detector",
                     updateMetrics: true, Raise);
             }
 
             if (wantSpeakers || speakers.Count > 0)
             {
-                VerifyRole(ctx, speakers, Profile.GetSpacing(DeviceRole.EwisSpeaker), "Speaker",
+                VerifyRole(ctx, speakers, "Speaker",
                     updateMetrics: !detectorsArePrimary, Raise);
             }
 
@@ -1281,7 +1043,6 @@ namespace FireDetectionLayout.Core.Solver
         private void VerifyRole(
             CompartmentContext ctx,
             IReadOnlyList<ProposedDevice> devices,
-            DeviceSpacing spec,
             string label,
             bool updateMetrics,
             Action<CompartmentStatus, string> raise)
@@ -1298,8 +1059,17 @@ namespace FireDetectionLayout.Core.Solver
             }
 
             var positions = devices.Select(d => d.Location).ToList();
-            int uncovered = GridLayoutSolver.CountUncovered(ctx, positions, spec, out double worstReach);
-            double spacing = GridLayoutSolver.MaxNearestNeighbourSpacing(positions);
+            var specs = devices.Select(d => Profile.GetSpacing(d.Role)).ToArray();
+            int uncovered = GridLayoutSolver.CountUncovered(ctx, positions, specs[0], out double worstReach, individualSpacing: specs);
+            double spacing = 0;
+            for (int i = 0; i < devices.Count; i++)
+            {
+                double nearest = GridLayoutSolver.NearestNeighbourSpacing(positions, i);
+                spacing = Math.Max(spacing, nearest);
+                if (nearest > specs[i].MaxSpacingMm + GridLayoutSolver.ReachToleranceMm)
+                    raise(CompartmentStatus.Red,
+                        $"{devices[i].Role.ToDisplayName()} spacing {nearest:F0} mm exceeds the {specs[i].MaxSpacingMm:F0} mm limit.");
+            }
             if (updateMetrics)
             {
                 ctx.Compartment.WorstCaseWallDistanceMm = Math.Round(worstReach, 0);
@@ -1309,17 +1079,13 @@ namespace FireDetectionLayout.Core.Solver
             if (uncovered > 0)
             {
                 raise(CompartmentStatus.Red,
-                    $"{label} coverage is incomplete: {uncovered} sampled point(s) are beyond the {spec.MaxWallDistanceMm:F0} mm X/Y wall reach or hidden from every {lower}.");
+                    $"{label} coverage is incomplete: {uncovered} sampled point(s) are outside the visible X/Y wall reach of every {lower}.");
             }
 
-            if (spacing > spec.MaxSpacingMm + GridLayoutSolver.ReachToleranceMm)
+            for (int i = 0; i < devices.Count; i++)
             {
-                raise(CompartmentStatus.Red,
-                    $"{label} spacing {spacing:F0} mm exceeds the {spec.MaxSpacingMm:F0} mm limit.");
-            }
-
-            foreach (var device in devices)
-            {
+                var device = devices[i];
+                var spec = specs[i];
                 if (!ctx.Covers(device.Location))
                 {
                     raise(CompartmentStatus.Red, $"{label} is outside the space boundary.");

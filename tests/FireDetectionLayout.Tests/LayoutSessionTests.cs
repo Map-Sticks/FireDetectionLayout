@@ -125,26 +125,30 @@ namespace FireDetectionLayout.Tests
         }
 
         [Fact]
-        public void IndependentSpeakerGrid_UsesSpeakerSpacingAndPairsCoincidentDevices()
+        public void LegacyProfile_StillGeneratesSmokeSpeakerPairsAtTheTighterSpacing()
         {
             var snapshot = new SnapshotBuilder().AddRoom("101", "Office", 0, 0, 12000, 6000).Snapshot;
-            var profile = PairedProfile();
-            profile.Ewis.LayoutMode = SpeakerLayoutMode.IndependentGrid;
-            profile.Ewis.MaxSpeakerSpacingMm = 4000;
-            profile.Ewis.MaxWallDistanceMm = 2500;
+            var profile = SnapshotSerializer.Deserialize<RuleProfile>("""
+                {
+                    "Layout": { "PlaceDetectors": false, "PlaceSpeakers": true, "DefaultDetectorKind": "HeatDetector" },
+                    "Ewis": { "LayoutMode": "IndependentGrid", "MaxSpeakerSpacingMm": 4000, "MaxWallDistanceMm": 2500 },
+                    "HeatDetection": { "RoomKeywords": ["Office"] },
+                    "RoomRules": { "ExcludeKeywords": ["Office"] }
+                }
+                """);
 
             var session = new LayoutSession(snapshot, profile);
 
             var compartment = Assert.Single(session.Plan.Compartments);
             Assert.True(compartment.Status == CompartmentStatus.Green, Describe(compartment));
-            Assert.Equal(2, compartment.ProposedDetectorCount);
-            Assert.True(compartment.ProposedSpeakerCount > compartment.ProposedDetectorCount);
-
-            var active = session.Plan.Devices;
-            for (int i = 0; i < active.Count; i++)
+            Assert.True(compartment.ProposedDetectorCount > 2);
+            Assert.Equal(compartment.ProposedDetectorCount, compartment.ProposedSpeakerCount);
+            foreach (var pair in session.Plan.Devices.GroupBy(d => d.PairId))
             {
-                for (int j = i + 1; j < active.Count; j++)
-                    Assert.True(active[i].Location.DistanceTo(active[j].Location) >= 400.0);
+                Assert.NotNull(pair.Key);
+                Assert.Equal(2, pair.Count());
+                Assert.Single(pair, d => d.Role == DeviceRole.SmokeDetector);
+                Assert.Single(pair, d => d.Role == DeviceRole.EwisSpeaker);
             }
         }
 
@@ -200,7 +204,7 @@ namespace FireDetectionLayout.Tests
         }
 
         [Fact]
-        public void HeatDetection_AppliesItsOwnSpacingAndFollowsRoomTypeRules()
+        public void HeatDetection_AppliesItsOwnSpacingOnlyAfterExplicitSelection()
         {
             var snapshot = new SnapshotBuilder()
                 .AddRoom("101", "Office", 0, 0, 16000, 8000)
@@ -213,8 +217,7 @@ namespace FireDetectionLayout.Tests
 
             Assert.Equal(DeviceRole.SmokeDetector, office.DetectorKind);
             Assert.Equal(2, office.ProposedDetectorCount);
-            Assert.Equal(DeviceRole.HeatDetector, kitchen.DetectorKind);
-            Assert.All(session.GetDevices(kitchen.CompartmentId), d => Assert.Equal(DeviceRole.HeatDetector, d.Role));
+            Assert.Equal(DeviceRole.SmokeDetector, Assert.Single(session.GetDevices(kitchen.CompartmentId)).Role);
 
             // 7.0 m spacing / 3.5 m wall reach needs a 3 x 2 grid where smoke needed 2 x 1.
             Assert.True(session.SetCompartmentDetectorKind(office.CompartmentId, DeviceRole.HeatDetector));
@@ -224,22 +227,26 @@ namespace FireDetectionLayout.Tests
         }
 
         [Fact]
-        public void RoomTypeRules_MatchWholeWordsAndHonourExceptions()
+        public void NewSpaces_ReceiveTheSamePairRegardlessOfRoomName()
         {
             var snapshot = new SnapshotBuilder()
-                .AddRoom("L1", "Lift Lobby", 0, 0, 4000, 3000)
-                .AddRoom("L2", "Lift Shaft", 6000, 0, 2500, 2500)
-                .AddRoom("S1", "Uplift Store", 10000, 0, 3000, 3000)
+                .AddRoom("L1", "Inpatient Bedroom", 0, 0, 4000, 3000)
+                .AddRoom("L2", "Lift Shaft", 6000, 0, 4000, 3000)
+                .AddRoom("S1", "Ensuite Shower", 12000, 0, 4000, 3000)
                 .Snapshot;
 
-            var plan = new FireLayoutEngine().Solve(snapshot);
+            var session = new LayoutSession(snapshot, PairedProfile());
 
-            Assert.Equal(1, plan.Compartments.Single(c => c.DisplayName.Contains("Lobby")).ProposedDetectorCount);
-            Assert.Equal(1, plan.Compartments.Single(c => c.DisplayName.Contains("Uplift")).ProposedDetectorCount);
-            var shaft = plan.Compartments.Single(c => c.DisplayName.Contains("Shaft"));
-            Assert.Equal(CompartmentStatus.Skipped, shaft.Status);
-            Assert.False(shaft.IncludeDetectors);
-            Assert.DoesNotContain(plan.Devices, d => d.CompartmentId == shaft.CompartmentId);
+            Assert.Equal(3, session.Plan.Compartments.Count);
+            Assert.All(session.Plan.Compartments, space =>
+            {
+                var devices = session.GetDevices(space.CompartmentId);
+                var smoke = Assert.Single(devices, d => d.Role == DeviceRole.SmokeDetector);
+                var speaker = Assert.Single(devices, d => d.Role == DeviceRole.EwisSpeaker);
+                Assert.NotNull(smoke.PairId);
+                Assert.Equal(smoke.PairId, speaker.PairId);
+                Assert.True(space.IsApprovedForPlacement, Describe(space));
+            });
         }
 
         [Fact]
@@ -482,18 +489,17 @@ namespace FireDetectionLayout.Tests
         }
 
         [Fact]
-        public void Analyze_CapturesExistingDevicesAtExactPositionsAndAllowsMovingThem()
+        public void Analyze_ExistingHeatDetectorDoesNotChangeTheProposedSmokeLayout()
         {
             var snapshot = new SnapshotBuilder()
                 .AddRoom("101", "Office", 0, 0, 6000, 5000, "600x600 Acoustic Tile", 600, 600)
                 .Snapshot;
-            // Deliberately off-centre and off-tile (2137, 2612) to verify it is NOT auto-moved or snapped.
+            var baseline = Assert.Single(new LayoutSession(snapshot).Plan.Devices);
             snapshot.ExistingDevices.Add(new ExistingFireDevice
             {
                 ElementId = "EX-101",
-                FamilyName = "Smoke Detector",
-                TypeName = "Photoelectric",
-                Role = DeviceRole.SmokeDetector,
+                FamilyName = "Heat Detector",
+                Role = DeviceRole.HeatDetector,
                 Location = new Point2D(2137, 2612),
                 ElevationMm = 2680,
                 RotationDegrees = 15,
@@ -504,33 +510,17 @@ namespace FireDetectionLayout.Tests
             var compartment = Assert.Single(session.Plan.Compartments);
             var device = Assert.Single(session.Plan.Devices);
 
-            Assert.Equal("EX-101", device.ExistingElementId);
-            Assert.Equal(2137, device.Location.X, 2);
-            Assert.Equal(2612, device.Location.Y, 2);
-            Assert.Equal(2680, device.ElevationMm, 1);
-            Assert.Equal(15, device.RotationDegrees, 1);
-            Assert.False(device.HasMovedFromOriginal());
-            Assert.True(device.IsManual);
-            Assert.True(compartment.IsUserModified);
-
-            // Moving the captured device preserves its ExistingElementId and marks it as moved.
-            Assert.True(session.MoveDevice(device.DeviceId, new Point2D(3310, 2710), snap: true));
-            Assert.Equal("EX-101", device.ExistingElementId);
-            Assert.Equal(3300, device.Location.X, 1);
-            Assert.Equal(2700, device.Location.Y, 1);
-            Assert.Equal(2137, device.OriginalLocation!.X, 2);
-            Assert.Equal(2612, device.OriginalLocation.Y, 2);
-            Assert.True(device.HasMovedFromOriginal());
-            Assert.Equal(CompartmentStatus.Green, compartment.Status);
-
-            // Explicit regenerate replaces the captured device with a fresh solver layout.
-            Assert.True(session.RegenerateCompartment(compartment.CompartmentId));
-            var regenerated = Assert.Single(session.Plan.Devices);
-            Assert.Null(regenerated.ExistingElementId);
+            Assert.Equal(DeviceRole.SmokeDetector, device.Role);
+            Assert.Equal(baseline.Location.X, device.Location.X);
+            Assert.Equal(baseline.Location.Y, device.Location.Y);
+            Assert.Null(device.ExistingElementId);
+            Assert.False(device.IsManual);
+            Assert.False(compartment.IsUserModified);
+            Assert.Equal("EX-101", Assert.Single(session.Snapshot.ExistingDevices).ElementId);
         }
 
         [Fact]
-        public void Analyze_IgnoresNonDetectorFireAlarmEquipmentWhenCapturingExistingDevices()
+        public void Analyze_DoesNotProposeExistingNonDetectorFireAlarmEquipment()
         {
             var snapshot = new SnapshotBuilder()
                 .AddRoom("101", "Corridor", 0, 0, 6000, 3000)
@@ -560,7 +550,6 @@ namespace FireDetectionLayout.Tests
 
             Assert.Equal(6500.0, restored.HeatDetection.MaxDetectorSpacingMm);
             Assert.Equal(profile.Ceilings.TileKeywords, restored.Ceilings.TileKeywords);
-            Assert.Equal(profile.RoomRules.ExcludeKeywords, restored.RoomRules.ExcludeKeywords);
         }
 
         [Fact]

@@ -54,13 +54,9 @@
 
             <GroupBox Header="Devices">
                 <StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                        <CheckBox Content="Detectors" IsChecked="{Binding PlaceDetectors, Mode=TwoWay}" Margin="0,0,16,0"/>
-                        <CheckBox Content="Speakers" IsChecked="{Binding PlaceSpeakers, Mode=TwoWay}"/>
-                    </StackPanel>
-                    <CheckBox Content="Pair a speaker with every detector" IsChecked="{Binding PairSpeakers, Mode=TwoWay}"
+                    <CheckBox Content="Pair a speaker with every detector" IsChecked="{Binding PlaceSpeakers, Mode=TwoWay}"
                               Margin="0,0,0,4"
-                              ToolTip="Ticked: one common grid, each speaker beside a detector (the tighter spacing governs). Unticked: speakers get their own grid."/>
+                              ToolTip="Start with smoke detectors in every eligible space. Tick to add one speaker beside each detector. Change individual devices in the preview."/>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                         <TextBlock Text="Detector to speaker (mm):" VerticalAlignment="Center" Margin="0,0,6,0"/>
                         <TextBox Width="56" Text="{Binding PairOffsetMm}"
@@ -128,7 +124,7 @@
                 <Button Content="Analyze" Command="{Binding AnalyzeCommand}" FontWeight="SemiBold" Padding="14,4"
                         ToolTip="Read the walls and ceilings of the chosen scope from Revit and lay out the devices."/>
                 <Button Content="Re-solve" Command="{Binding ReSolveCommand}"
-                        ToolTip="Lay out again with the current rules without re-reading Revit. Per-space choices are kept."/>
+                        ToolTip="Generate a fresh layout without re-reading Revit. Per-space choices are kept; individual device edits, including swaps, are discarded."/>
                 <Button Content="Open preview" Command="{Binding OpenPreviewCommand}"
                         ToolTip="Review and adjust the layout in a separate window before placing anything."/>
             </WrapPanel>

@@ -181,6 +181,15 @@ namespace FireDetectionLayout.Preview
             return true;
         }
 
+        public bool SwapDeviceRole(string deviceId, DeviceRole role)
+        {
+            var level = SelectedLevel;
+            if (level == null || !level.Session.SwapDeviceRole(deviceId, role))
+                return false;
+            NotifyLayoutChanged(level);
+            return true;
+        }
+
         public bool MoveDevice(string deviceId, Point2D target)
         {
             var level = SelectedLevel;

@@ -24,8 +24,7 @@ internal static class Program
           --profile <file>      Rule profile JSON (default: built-in AS 1670 profile).
           --out <file>          Plan JSON to write (default: <snapshot>.plan.json).
           --svg <file>          Also write an SVG drawing of the result.
-          --detectors on|off    Lay out detectors (default: profile setting).
-          --speakers on|off     Lay out speakers (default: profile setting).
+          --speakers on|off     Pair a speaker with every smoke detector (default: profile setting).
           --layout-only         Ignore ceiling tile grids (symmetric room grid only).
         """;
 
@@ -114,8 +113,8 @@ internal static class Program
             ? SnapshotSerializer.LoadFromFile<RuleProfile>(path)
             : RuleProfile.CreateAs1670Default();
 
-        if (Option(args, "--detectors") is { } detectors)
-            profile.Layout.PlaceDetectors = IsOn(detectors);
+        if (args.Contains("--detectors"))
+            throw new ArgumentException("The --detectors option was removed. Layouts start with smoke detectors; use --speakers on|off to control pairing.");
         if (Option(args, "--speakers") is { } speakers)
             profile.Layout.PlaceSpeakers = IsOn(speakers);
         if (args.Contains("--layout-only"))

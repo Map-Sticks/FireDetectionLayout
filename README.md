@@ -12,7 +12,7 @@ Built with **Nice3point.Revit.Sdk** (`Revit 2023-2027`) on an **Extract -> Solve
 |---|---|
 | **Scope** | Level of the active view, any ticked levels, or the Rooms / MEP Spaces selected in Revit. |
 | **Spaces** | Closed rooms and wall-bounded open-plan areas from the physical walls (trimmed to the wall faces); Rooms, Spaces and ceilings recover anything the walls do not close. Deep downstands split exposed soffits. |
-| **Devices** | Detectors only, speakers only, or both. By default every detector gets a speaker beside it on one common grid; speakers can instead have their own grid. Smoke and heat detectors carry separate spacing rules. |
+| **Devices** | Every eligible space starts with a smoke detector layout. **Pair a speaker with every detector** adds one speaker beside each detector. Neither room names nor existing devices select the proposed types. |
 | **Rules** | Per device kind: maximum spacing, maximum distance to a wall measured along the room X and Y axes, minimum distance to a wall. Each kind is mapped to a family type. |
 | **Grid first** | Layouts are regular room-aligned grids. L / T / U shaped spaces and branching corridors are split into rectangular bays, each with its own grid; a grid that only misses the ceiling behind a core is topped up on its half-lines. A coverage-driven fallback is used only when no grid fits, and is flagged. |
 | **Tile ceilings** | Devices sit on tile centres of uncut tiles not already occupied by a light or diffuser. `1200x600` and `1200x300`: a detector and speaker share one tile, each centred in its own half. `600x600` and `300x300`: one device per tile, the pair in neighbouring tiles. Works whichever way the tiles run in a corridor. |
@@ -24,7 +24,7 @@ Built with **Nice3point.Revit.Sdk** (`Revit 2023-2027`) on an **Extract -> Solve
 ## Using it in Revit
 
 1. **Fire Detection** ribbon tab -> **Fire Layout** opens the pane.
-2. Choose the scope, tick detectors / speakers, set the spacing rules and pick a family type for each device kind.
+2. Choose the scope and whether to pair speakers. Set the spacing rules and choose the families you intend to use, including any you want to swap to in review.
 3. **Analyze**. A typical level solves in about a second.
 4. **Open preview**, review and adjust.
 5. **Place in Revit**.
@@ -33,13 +33,15 @@ Built with **Nice3point.Revit.Sdk** (`Revit 2023-2027`) on an **Extract -> Solve
 
 Double-click empty space inside a room on the drawing to zoom and scroll to its row (a search hiding it is cleared). Right-click inside the room to exclude or include it directly. **Wall reach** can be shown independently for smoke, heat and speakers; these controls change the drawing, not the rules.
 
+Right-click a proposed device and choose **Swap for** smoke, heat or speaker. This changes just that proposal at its current position; it does not regenerate the room, add a partner or change a Revit element. Existing devices are reference information, not a substitute for generating the layout. Review for duplicates before committing in populated spaces. Regenerating a space discards its individual device edits.
+
 **Measure** takes two clicks and reports horizontal distance in millimetres. Click a device to use its centre, or right-click it and choose **Measure to nearest space edge**. The latter uses the analysed boundary, including holes: for wall-bounded spaces this is the wall face; a room separation or ceiling-derived boundary is not necessarily a physical wall. Turn Measure off to resume editing.
 
 **Read the ceilings:** blue is suspended tile; grid lines indicate the extracted module and appear when zoomed in. Cream is flush, lilac is unknown, and grey indicates sloped ceilings or an exposed soffit. A coordination hatch on a flush finish is not a tile joint. Turn off **Revit view** to hide patterns baked into the captured view. Read the selected space's notes for assumptions; unknown finishes use a flush layout, and where height cannot be established the configurable fallback starts at 2700 mm above the level.
 
 Status colours: green meets the rules, amber needs a look (exposed soffit, tile grid origin not confirmed, device closer to a wall than required), red does not meet the rules and is held back unless you tick *Place*.
 
-The rule profile, family mapping and any picked tile grid origins are remembered per project in `%APPDATA%\FireDetectionLayout\Projects`. Room-type rules (rooms that get no devices, detector-only, speaker-only or heat by name) are edited in that file.
+The spacing profile, family mapping and any picked tile grid origins are remembered per project in `%APPDATA%\FireDetectionLayout\Projects`. Older saved room-name lists, default detector kinds and independent speaker grid settings no longer affect generation.
 
 ### Tile grid origin
 

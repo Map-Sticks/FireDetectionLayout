@@ -92,10 +92,10 @@ namespace FireDetectionLayout.Core.Models
         public CompartmentStatus Status { get; set; } = CompartmentStatus.Green;
         public bool IsApprovedForPlacement { get; set; } = true;
 
-        /// <summary>Whether detectors are laid out in this space (room-type rule default, user overridable).</summary>
+        /// <summary>Include detectors in this space unless excluded by the reviewer.</summary>
         public bool IncludeDetectors { get; set; } = true;
 
-        /// <summary>Whether speakers are laid out in this space (room-type rule default, user overridable).</summary>
+        /// <summary>Include speakers when enabled by the profile unless excluded by the reviewer.</summary>
         public bool IncludeSpeakers { get; set; } = true;
 
         /// <summary>Detector kind for this space (smoke or heat).</summary>

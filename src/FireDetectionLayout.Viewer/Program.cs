@@ -17,7 +17,7 @@ namespace FireDetectionLayout.Viewer;
 /// with the same solver and preview the add-in uses, and saves the reviewed plan for import.
 ///
 ///   FireLayoutViewer [snapshot.json ...] [--profile profile.json] [--plan plan.json]
-///                    [--detectors on|off] [--speakers on|off] [--layout-only]
+///                    [--speakers on|off] [--layout-only]
 ///                    [--render image.png]   (draw the preview to an image and exit)
 /// </summary>
 public static class Program
@@ -28,6 +28,8 @@ public static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         try
         {
+            if (args.Contains("--detectors"))
+                throw new InvalidDataException("The --detectors option was removed. Layouts start with smoke detectors; use --speakers on|off to control pairing.");
             var snapshotPaths = args.Where((arg, index) =>
                     !arg.StartsWith("--", StringComparison.Ordinal) &&
                     (index == 0 || !OptionsWithValue.Contains(args[index - 1])))
@@ -79,7 +81,7 @@ public static class Program
     }
 
     private static readonly string[] OptionsWithValue =
-        { "--profile", "--plan", "--detectors", "--speakers", "--render" };
+        { "--profile", "--plan", "--speakers", "--render" };
 
     private static SceneSnapshot LoadSnapshot(string path)
     {
@@ -103,8 +105,6 @@ public static class Program
         var profile = Option(args, "--profile") is { } path
             ? SnapshotSerializer.LoadFromFile<RuleProfile>(path)
             : RuleProfile.CreateAs1670Default();
-        if (Option(args, "--detectors") is { } detectors)
-            profile.Layout.PlaceDetectors = detectors.Equals("on", StringComparison.OrdinalIgnoreCase);
         if (Option(args, "--speakers") is { } speakers)
             profile.Layout.PlaceSpeakers = speakers.Equals("on", StringComparison.OrdinalIgnoreCase);
         if (args.Contains("--layout-only"))

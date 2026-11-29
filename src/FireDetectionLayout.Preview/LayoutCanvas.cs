@@ -737,6 +737,10 @@ namespace FireDetectionLayout.Preview
             if (device != null)
             {
                 Add("Measure to nearest space edge", () => MeasureToBoundary(device));
+                if (!device.IsExcluded && string.IsNullOrEmpty(device.ExistingElementId))
+                    foreach (DeviceRole role in Enum.GetValues(typeof(DeviceRole)))
+                        if (role != device.Role)
+                            Add($"Swap for {role.ToDisplayName().ToLowerInvariant()}", () => workspace.SwapDeviceRole(device.DeviceId, role));
                 Add(device.IsExcluded ? "Restore this device" : "Cancel this device",
                     () => workspace.ToggleDevice(device.DeviceId));
                 menu.Items.Add(new Separator());

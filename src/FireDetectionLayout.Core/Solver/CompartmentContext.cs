@@ -155,21 +155,14 @@ namespace FireDetectionLayout.Core.Solver
         /// <summary>Set when the geometry cannot be laid out automatically (sloped / invalid ceiling).</summary>
         public bool IsWithheld { get; set; }
 
-        public bool DefaultIncludeDetectors { get; set; } = true;
-        public bool DefaultIncludeSpeakers { get; set; } = true;
-        public DeviceRole DefaultDetectorKind { get; set; } = DeviceRole.SmokeDetector;
         public bool HasUserDeviceOverride { get; set; }
         public bool ExcludedFromPlacementByUser { get; set; }
         public bool HasUserDetectorKindOverride { get; set; }
-        public List<string> RuleNotes { get; } = new List<string>();
 
         public List<LayoutOption>? Options { get; set; }
 
-        /// <summary>Speaker alternatives when speakers are solved on their own grid.</summary>
-        public List<LayoutOption>? SpeakerOptions { get; set; }
         public string OptionsSignature { get; set; } = string.Empty;
         public LayoutOption? CurrentOption { get; set; }
-        public LayoutOption? CurrentSpeakerOption { get; set; }
         public List<ProposedDevice> Devices { get; } = new List<ProposedDevice>();
 
         public bool Covers(Point2D point) => Prepared.Covers(ToPoint(point));

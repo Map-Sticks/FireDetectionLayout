@@ -1337,7 +1337,8 @@ namespace FireDetectionLayout.Core.Solver
             IReadOnlyList<Point2D> devices,
             DeviceSpacing spec,
             out double worstReachMm,
-            bool stopAtFirstGap = false)
+            bool stopAtFirstGap = false,
+            IReadOnlyList<DeviceSpacing>? individualSpacing = null)
         {
             worstReachMm = 0.0;
             var frame = ctx.Frame;
@@ -1349,7 +1350,6 @@ namespace FireDetectionLayout.Core.Solver
                 deviceV[i] = frame.V(devices[i]);
             }
 
-            double limit = spec.MaxWallDistanceMm + ReachToleranceMm;
             var reaches = new double[ProbeCount];
             var best = new double[ProbeCount];
             int uncovered = 0;
@@ -1361,6 +1361,7 @@ namespace FireDetectionLayout.Core.Solver
                 for (int i = 0; i < devices.Count; i++)
                 {
                     ProbeReaches(deviceU[i], deviceV[i], target, reaches);
+                    double limit = (individualSpacing?[i] ?? spec).MaxWallDistanceMm + ReachToleranceMm;
                     bool? centreVisible = null;
                     for (int p = 0; p < ProbeCount; p++)
                     {
@@ -1398,18 +1399,23 @@ namespace FireDetectionLayout.Core.Solver
             double worst = 0.0;
             for (int i = 0; i < devices.Count; i++)
             {
-                double nearest = double.PositiveInfinity;
-                for (int j = 0; j < devices.Count; j++)
-                {
-                    if (i == j) continue;
-                    double distance = devices[i].DistanceTo(devices[j]);
-                    if (distance < nearest) nearest = distance;
-                }
+                double nearest = NearestNeighbourSpacing(devices, i);
 
                 if (nearest > worst) worst = nearest;
             }
 
             return worst;
+        }
+
+        public static double NearestNeighbourSpacing(IReadOnlyList<Point2D> devices, int i)
+        {
+            if (devices.Count < 2)
+                return 0.0;
+            double nearest = double.PositiveInfinity;
+            for (int j = 0; j < devices.Count; j++)
+                if (i != j)
+                    nearest = Math.Min(nearest, devices[i].DistanceTo(devices[j]));
+            return nearest;
         }
 
         private static void FinaliseMetrics(SolveRequest req, LayoutOption option, bool stopAtFirstGap)

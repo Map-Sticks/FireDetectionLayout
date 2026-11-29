@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text.RegularExpressions;
 
 namespace FireDetectionLayout.Core.Models
 {
@@ -17,7 +15,6 @@ namespace FireDetectionLayout.Core.Models
         public As1670_4Rules Ewis { get; set; } = new As1670_4Rules();
         public CeilingClassificationRules Ceilings { get; set; } = new CeilingClassificationRules();
         public MepClearanceRules MepClearances { get; set; } = new MepClearanceRules();
-        public RoomTypeRules RoomRules { get; set; } = new RoomTypeRules();
 
         public static RuleProfile CreateAs1670Default() => new RuleProfile();
 
@@ -79,15 +76,6 @@ namespace FireDetectionLayout.Core.Models
         };
     }
 
-    public enum SpeakerLayoutMode
-    {
-        /// <summary>One speaker beside every detector on a common grid (most stringent spacing governs).</summary>
-        PairedWithDetectors,
-
-        /// <summary>Speakers solved on their own grid; coincident devices are tidied into adjacent pairs.</summary>
-        IndependentGrid
-    }
-
     public sealed class LayoutOptions
     {
         public double DefaultCeilingHeightMm { get; set; } = 2700.0;
@@ -95,11 +83,9 @@ namespace FireDetectionLayout.Core.Models
             "Enter a finite assumed ceiling height greater than zero, in millimetres above level.";
 
         public static bool IsValidCeilingHeight(double heightMm) => heightMm > 0 && !double.IsInfinity(heightMm);
-        public bool PlaceDetectors { get; set; } = true;
-        public bool PlaceSpeakers { get; set; } = false;
 
-        /// <summary>Detector kind used for rooms that no room-type rule assigns to heat detection.</summary>
-        public DeviceRole DefaultDetectorKind { get; set; } = DeviceRole.SmokeDetector;
+        /// <summary>Place one EWIS speaker beside each detector on the same layout grid.</summary>
+        public bool PlaceSpeakers { get; set; } = false;
 
         /// <summary>
         /// True: devices are coordinated with ceiling tile grids (tile centres).
@@ -163,18 +149,10 @@ namespace FireDetectionLayout.Core.Models
 
         /// <summary>Required minimum clearance from walls/bulkheads (mm).</summary>
         public double MinWallClearanceMm { get; set; } = 500.0;
-
-        /// <summary>Rooms whose name matches one of these words default to heat detection.</summary>
-        public List<string> RoomKeywords { get; set; } = new List<string>
-        {
-            "kitchen", "kitchenette", "car park", "carpark", "garage", "loading dock", "laundry"
-        };
     }
 
     public sealed class As1670_4Rules
     {
-        public SpeakerLayoutMode LayoutMode { get; set; } = SpeakerLayoutMode.PairedWithDetectors;
-
         /// <summary>Max spacing between adjacent ceiling speakers (mm). Defaults mirror the detector grid.</summary>
         public double MaxSpeakerSpacingMm { get; set; } = 10000.0;
 
@@ -211,44 +189,5 @@ namespace FireDetectionLayout.Core.Models
         public double ReturnGrilleClearanceMm { get; set; } = 500.0;
         public double LuminaireClearanceMm { get; set; } = 300.0;
         public double SprinklerClearanceMm { get; set; } = 300.0;
-    }
-
-    public sealed class RoomTypeRules
-    {
-        /// <summary>Rooms matching these words receive no devices by default.</summary>
-        public List<string> ExcludeKeywords { get; set; } = new List<string>
-        {
-            "riser", "shaft", "chute", "lift", "elevator", "void", "duct"
-        };
-
-        /// <summary>A room matching one of these words is never auto-excluded (e.g. "Lift Lobby").</summary>
-        public List<string> ExcludeExceptionKeywords { get; set; } = new List<string>
-        {
-            "lobby", "foyer", "corridor", "motor room", "machine room"
-        };
-
-        public List<string> DetectorOnlyKeywords { get; set; } = new List<string>
-        {
-            "bedroom", "inpatient"
-        };
-
-        public List<string> SpeakerOnlyKeywords { get; set; } = new List<string>
-        {
-            "ensuite", "shower", "bath"
-        };
-
-        /// <summary>
-        /// Whole-word, case-insensitive keyword match. A keyword also matches a word it prefixes
-        /// ("bath" matches "Bathroom") but not one it is buried in ("lift" does not match "Uplift").
-        /// </summary>
-        public static bool MatchesAny(string text, IEnumerable<string> keywords)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-                return false;
-
-            return keywords.Any(keyword =>
-                !string.IsNullOrWhiteSpace(keyword) &&
-                Regex.IsMatch(text, @"(?<![A-Za-z0-9])" + Regex.Escape(keyword.Trim()), RegexOptions.IgnoreCase));
-        }
     }
 }

@@ -95,13 +95,7 @@ namespace FireDetectionLayout.Revit.ViewModels
         private bool _scopeSelectedRooms;
 
         [ObservableProperty]
-        private bool _placeDetectors = true;
-
-        [ObservableProperty]
         private bool _placeSpeakers = true;
-
-        [ObservableProperty]
-        private bool _pairSpeakers = true;
 
         [ObservableProperty]
         private bool _coordinateWithCeilingGrid = true;
@@ -149,9 +143,7 @@ namespace FireDetectionLayout.Revit.ViewModels
         private void ApplySettingsToUi()
         {
             var profile = _settings.Profile;
-            PlaceDetectors = profile.Layout.PlaceDetectors;
             PlaceSpeakers = profile.Layout.PlaceSpeakers;
-            PairSpeakers = profile.Ewis.LayoutMode == SpeakerLayoutMode.PairedWithDetectors;
             CoordinateWithCeilingGrid = profile.Layout.CoordinateWithCeilingGrid;
             PairOffsetMm = profile.Ewis.PairedDeviceOffsetMm;
             DefaultCeilingHeightMm = profile.Layout.DefaultCeilingHeightMm.ToString(System.Globalization.CultureInfo.CurrentCulture);
@@ -184,13 +176,9 @@ namespace FireDetectionLayout.Revit.ViewModels
                 return null;
             }
             var profile = _settings.Profile;
-            profile.Layout.PlaceDetectors = PlaceDetectors;
             profile.Layout.PlaceSpeakers = PlaceSpeakers;
             profile.Layout.CoordinateWithCeilingGrid = CoordinateWithCeilingGrid;
             profile.Layout.DefaultCeilingHeightMm = height;
-            profile.Ewis.LayoutMode = PairSpeakers
-                ? SpeakerLayoutMode.PairedWithDetectors
-                : SpeakerLayoutMode.IndependentGrid;
             profile.Ewis.PairedDeviceOffsetMm = Math.Max(200.0, PairOffsetMm);
 
             var smoke = Row(DeviceRole.SmokeDetector);
@@ -792,6 +780,8 @@ namespace FireDetectionLayout.Revit.ViewModels
                 if (newSmoke > 0) lines.Add($"Place {newSmoke} new smoke detector(s) - {Row(DeviceRole.SmokeDetector).Family?.DisplayName}");
                 if (newHeat > 0) lines.Add($"Place {newHeat} new heat detector(s) - {Row(DeviceRole.HeatDetector).Family?.DisplayName}");
                 if (newSpeakers > 0) lines.Add($"Place {newSpeakers} new speaker(s) - {Row(DeviceRole.EwisSpeaker).Family?.DisplayName}");
+                if (newSmoke + newHeat + newSpeakers > 0)
+                    lines.Add("New proposals do not replace manually placed devices. Check populated spaces for duplicates.");
                 if (movedExisting > 0) lines.Add($"Move {movedExisting} existing device(s) to adjusted position(s)");
                 if (removedExisting > 0) lines.Add($"Remove {removedExisting} cancelled existing device(s)");
                 if (unchangedExisting > 0) lines.Add($"Keep {unchangedExisting} existing device(s) unchanged");

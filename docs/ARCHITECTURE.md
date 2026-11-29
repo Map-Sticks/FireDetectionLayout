@@ -43,7 +43,7 @@ All thresholds live in an editable `RuleProfile`, stored per project. Nothing be
 
 **Spacing** is the distance from each device to its nearest neighbour of the same kind.
 
-Room-type rules match whole words in the Room / Space name: exclude (riser, shaft, lift, ... but never "Lift Lobby"), detector only, speaker only, heat. They set the per-space defaults the user can override in the preview.
+Room names are labels, not design inputs. Generation starts with smoke detectors throughout the eligible scope, with optional paired speakers. Existing devices are reference geometry. Heat detectors, individual role substitutions and per-space exceptions are explicit reviewer choices.
 
 ## 3. Spaces
 
@@ -70,8 +70,7 @@ Coverage is checked on a room-aligned sampling of the ceiling. Each sampled patc
 
 ### Detector + speaker
 
-- **Paired (default):** one grid, a speaker beside every detector; the tighter of the two rule sets governs.
-- **Independent:** each kind gets its own grid; where the two land on the same spot one is shifted beside the other, whichever keeps its own coverage compliant.
+With pairing on, generate one grid with a speaker beside every detector; the tighter of the two spacing rules governs. With pairing off, generate detectors alone. A manual swap preserves the device location and uses the replacement role's spacing and wall reach during review.
 
 ### Ceiling coordination
 

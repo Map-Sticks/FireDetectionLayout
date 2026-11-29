@@ -39,9 +39,9 @@
                     <ComboBox ItemsSource="{Binding Levels}" SelectedItem="{Binding SelectedLevel, Mode=TwoWay}"
                               DisplayMemberPath="LevelName" MinWidth="130" Margin="0,0,12,0"/>
                     <Button Content="Regenerate space" Command="{Binding RegenerateSelectedCommand}"
-                            ToolTip="Show the next layout alternative for the selected space."/>
+                            ToolTip="Generate the next layout for the selected space. This discards individual device edits, including swaps."/>
                     <Button Content="Regenerate all" Command="{Binding RegenerateAllCommand}"
-                            ToolTip="Step every space on this level to its next layout alternative."/>
+                            ToolTip="Generate the next layout for every space on this level. This discards individual device edits, including swaps."/>
                     <Button Content="Reset space" Command="{Binding ResetSelectedCommand}"
                             ToolTip="Return the selected space to its preferred layout and discard manual edits."/>
                     <Button Content="Pick tile grid origin" Command="{Binding PickGridOriginCommand}"
@@ -138,7 +138,7 @@
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                         <CheckBox IsChecked="{Binding IncludeDetectors, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                  Margin="0,0,3,0" ToolTip="Lay out detectors in this space."/>
+                                                  Margin="0,0,3,0" ToolTip="Regenerate this space with or without detectors. Individual edits will be discarded."/>
                                         <TextBlock Text="{Binding Detectors}"/>
                                     </StackPanel>
                                 </DataTemplate>
@@ -149,18 +149,18 @@
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                         <CheckBox IsChecked="{Binding IncludeSpeakers, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                  Margin="0,0,3,0" ToolTip="Lay out speakers in this space."/>
+                                                  Margin="0,0,3,0" ToolTip="Regenerate this space with or without speakers. Individual edits will be discarded."/>
                                         <TextBlock Text="{Binding Speakers}"/>
                                     </StackPanel>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="Heat" Width="40">
+                        <DataGridTemplateColumn Header="All heat" Width="50">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <CheckBox IsChecked="{Binding IsHeat, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                               HorizontalAlignment="Center" Margin="0"
-                                              ToolTip="Use heat detectors (and heat spacing) in this space instead of smoke detectors."/>
+                                              ToolTip="Regenerate this space using heat instead of smoke. For one device, use its right-click Swap command."/>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -183,7 +183,7 @@
                 <Border Grid.Row="3" Background="White" BorderBrush="#D1D5DB" BorderThickness="1" Padding="8,6" Margin="0,6,0,0">
                     <StackPanel>
                         <TextBlock Style="{StaticResource Legend}"
-                                   Text="Click a device to cancel or restore it. Drag a device to move it. Right-click to add a device. Untick Det / Spk to leave a device kind out of a space."/>
+                                   Text="Click a device to cancel or restore it. Drag to move it. Right-click a proposal to swap its device type, or right-click empty space to add a device."/>
                         <TextBlock Style="{StaticResource Legend}" Margin="0,4,0,0"
                                    Text="Double-click a space to find its row. Right-click to include/exclude it, or measure a device to the nearest space edge. Dashed devices are not approved for placement."/>
                         <TextBlock Style="{StaticResource Legend}" Margin="0,4,0,0"
