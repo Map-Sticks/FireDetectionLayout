@@ -110,6 +110,9 @@ namespace FireDetectionLayout.Revit.ViewModels
         private double _pairOffsetMm = 600.0;
 
         [ObservableProperty]
+        private string _defaultCeilingHeightMm = "2700";
+
+        [ObservableProperty]
         private bool _replaceToolOwned = true;
 
         [ObservableProperty]
@@ -151,6 +154,7 @@ namespace FireDetectionLayout.Revit.ViewModels
             PairSpeakers = profile.Ewis.LayoutMode == SpeakerLayoutMode.PairedWithDetectors;
             CoordinateWithCeilingGrid = profile.Layout.CoordinateWithCeilingGrid;
             PairOffsetMm = profile.Ewis.PairedDeviceOffsetMm;
+            DefaultCeilingHeightMm = profile.Layout.DefaultCeilingHeightMm.ToString(System.Globalization.CultureInfo.CurrentCulture);
             ReplaceToolOwned = _settings.ReplaceToolOwnedDevices;
             CaptureViewSnapshot = _settings.CaptureViewSnapshot;
 
@@ -171,12 +175,19 @@ namespace FireDetectionLayout.Revit.ViewModels
         }
 
         /// <summary>Writes the pane back into the settings and returns an independent copy of the profile.</summary>
-        private RuleProfile CaptureProfile()
+        private RuleProfile? CaptureProfile()
         {
+            if (!double.TryParse(DefaultCeilingHeightMm, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.CurrentCulture, out double height) || !LayoutOptions.IsValidCeilingHeight(height))
+            {
+                StatusMessage = LayoutOptions.InvalidCeilingHeightMessage;
+                return null;
+            }
             var profile = _settings.Profile;
             profile.Layout.PlaceDetectors = PlaceDetectors;
             profile.Layout.PlaceSpeakers = PlaceSpeakers;
             profile.Layout.CoordinateWithCeilingGrid = CoordinateWithCeilingGrid;
+            profile.Layout.DefaultCeilingHeightMm = height;
             profile.Ewis.LayoutMode = PairSpeakers
                 ? SpeakerLayoutMode.PairedWithDetectors
                 : SpeakerLayoutMode.IndependentGrid;
@@ -321,13 +332,14 @@ namespace FireDetectionLayout.Revit.ViewModels
                 }
 
                 var profile = CaptureProfile();
+                if (profile == null) return;
                 var mappedFamilies = BuildMappedFamilyLookup();
                 var timer = Stopwatch.StartNew();
                 List<SceneSnapshot> snapshots;
                 try
                 {
                     snapshots = levels
-                        .Select(level => _extractor.ExtractLevel(doc, level, view.Name, scopeRoomIds, _settings.TileGridOrigins, mappedFamilies))
+                        .Select(level => _extractor.ExtractLevel(doc, level, view.Name, scopeRoomIds, _settings.TileGridOrigins, mappedFamilies, profile))
                         .ToList();
                 }
                 catch (Exception error)
@@ -421,7 +433,9 @@ namespace FireDetectionLayout.Revit.ViewModels
                 return;
             }
 
-            StartSolver(_lastSnapshots, CaptureProfile(), Stopwatch.StartNew());
+            var profile = CaptureProfile();
+            if (profile != null)
+                StartSolver(_lastSnapshots, profile, Stopwatch.StartNew());
         }
 
         private void StartSolver(IReadOnlyList<SceneSnapshot> snapshots, RuleProfile profile, Stopwatch timer)
@@ -515,7 +529,7 @@ namespace FireDetectionLayout.Revit.ViewModels
 
                 Application.PreviewServer?.SetPreview(
                     layout?.Plan,
-                    role => layout?.Session.GetSpacing(role).MaxWallDistanceMm ?? 0.0,
+                    role => Workspace.ShowsReach(role) ? layout?.Session.GetSpacing(role).MaxWallDistanceMm ?? 0.0 : 0.0,
                     viewId,
                     IsPreviewEnabled);
                 uidoc.RefreshActiveView();
@@ -543,8 +557,10 @@ namespace FireDetectionLayout.Revit.ViewModels
 
             try
             {
+                var profile = CaptureProfile();
+                if (profile == null) return;
                 Directory.CreateDirectory(folder);
-                SnapshotSerializer.SaveToFile(CaptureProfile(), Path.Combine(folder, "profile.json"));
+                SnapshotSerializer.SaveToFile(profile, Path.Combine(folder, "profile.json"));
                 foreach (var level in Workspace.Levels)
                 {
                     string stem = SafeName(level.LevelName);
@@ -560,7 +576,7 @@ namespace FireDetectionLayout.Revit.ViewModels
                     SnapshotSerializer.SaveToFile(level.Plan, Path.Combine(folder, $"plan_{stem}.json"));
                     File.WriteAllText(
                         Path.Combine(folder, $"plan_{stem}.svg"),
-                        PlanSvgRenderer.Render(level.Snapshot, level.Plan));
+                        PlanSvgRenderer.Render(level.Snapshot, level.Plan, level.Session.Profile.Ceilings));
                 }
 
                 StatusMessage = $"Assessment package exported: {folder}";
@@ -650,8 +666,10 @@ namespace FireDetectionLayout.Revit.ViewModels
                     return;
 
                 var modelPoint = new NetTopologySuite.Geometries.Point(point.X, point.Y);
+                var classifier = new CeilingClassifier();
                 var ceiling = level.Snapshot.Ceilings
-                    .Where(c => c.TileGrid != null && c.TileGrid.PitchUMm > 0 && c.TileGrid.PitchVMm > 0)
+                    .Where(c => CeilingClassifier.IsSupportedTileGrid(c.TileGrid) &&
+                                classifier.ClassifySurface(c, level.Session.Profile.Ceilings) == CeilingKind.SuspendedTile)
                     .Select(c => (Ceiling: c, Polygon: WallGraphPolygonizer.TryToValidNtsPolygon(c.Footprint)))
                     .Where(entry => entry.Polygon != null && entry.Polygon.Covers(modelPoint))
                     .OrderBy(entry => entry.Polygon!.Area)
@@ -794,7 +812,7 @@ namespace FireDetectionLayout.Revit.ViewModels
                 if (confirm != TaskDialogResult.Yes)
                     return;
 
-                CaptureProfile();
+                if (CaptureProfile() == null) return;
                 ProjectSettingsStore.Save(doc, _settings);
                 CommitResult result = _committer.CommitPlans(doc, uidoc.ActiveView, plans, families, ReplaceToolOwned);
 

@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using FireDetectionLayout.Core.Models;
 using FireDetectionLayout.Core.Reporting;
+using FireDetectionLayout.Core.Geometry;
 
 namespace FireDetectionLayout.Preview
 {
@@ -33,6 +34,8 @@ namespace FireDetectionLayout.Preview
         private static readonly Brush BackgroundBrush = Frozen(Color.FromRgb(255, 255, 255));
         private static readonly Brush TileFill = Frozen(Color.FromRgb(240, 246, 251));
         private static readonly Brush FlushFill = Frozen(Color.FromRgb(250, 247, 238));
+        private static readonly Brush UnknownFill = Frozen(Color.FromRgb(232, 220, 247));
+        private static readonly Brush OtherFill = Frozen(Color.FromRgb(225, 228, 230));
         private static readonly Brush TileLineBrush = Frozen(Color.FromRgb(190, 205, 220));
         private static readonly Brush WallBrush = Frozen(Color.FromRgb(55, 65, 81));
         private static readonly Brush FixtureBrush = Frozen(Color.FromRgb(156, 163, 175));
@@ -65,6 +68,25 @@ namespace FireDetectionLayout.Preview
         private bool _pressedOnEmpty;
         private Point _pressScreen;
         private Point _pressCentre;
+        private Point2D? _measureStart, _measureEnd;
+        private bool _measuringSecondPoint;
+
+        public static readonly DependencyProperty IsMeasuringProperty = DependencyProperty.Register(
+            nameof(IsMeasuring), typeof(bool), typeof(LayoutCanvas),
+            new PropertyMetadata(false, (sender, _) => ((LayoutCanvas)sender).ClearMeasurement()));
+
+        public bool IsMeasuring
+        {
+            get => (bool)GetValue(IsMeasuringProperty);
+            set => SetValue(IsMeasuringProperty, value);
+        }
+
+        private void ClearMeasurement()
+        {
+            _measureStart = _measureEnd = null;
+            _measuringSecondPoint = false;
+            InvalidateVisual();
+        }
 
         public LayoutCanvas()
         {
@@ -124,12 +146,12 @@ namespace FireDetectionLayout.Preview
 
         private void OnLayoutChanged(object? sender, EventArgs e)
         {
-            _cacheValid = false;
             InvalidateVisual();
         }
 
         private void OnViewResetRequested(object? sender, EventArgs e)
         {
+            ClearMeasurement();
             _cacheValid = false;
             ZoomToFit();
         }
@@ -232,13 +254,14 @@ namespace FireDetectionLayout.Preview
             DrawWalls(dc, level, pixel, underlayShown);
             if (workspace.ShowFixtures)
                 DrawFixtures(dc, level, pixel);
-            if (workspace.ShowCoverage)
+            if (workspace.ShowSmokeReach || workspace.ShowHeatReach || workspace.ShowSpeakerReach)
                 DrawCoverage(dc, workspace, level, pixel);
 
             dc.Pop();
 
             DrawLabels(dc);
             DrawDevices(dc, level);
+            DrawMeasurement(dc);
             dc.Pop();
         }
 
@@ -260,20 +283,25 @@ namespace FireDetectionLayout.Preview
 
         private void DrawCeilings(DrawingContext dc, LayoutWorkspace workspace, double pixel, bool underlayShown)
         {
-            var gridPen = FrozenPen(TileLineBrush, pixel);
+            var gridPen = FrozenPen(TileLineBrush, pixel * 0.75);
+            dc.PushOpacity(underlayShown ? 0.44 : 1);
+            foreach (var space in _compartments)
+            {
+                dc.DrawGeometry(space.Row.Model.MeasuredSoffitElementId != null ? OtherFill : UnknownFill, null, space.Outline);
+            }
             foreach (var ceiling in _ceilings)
             {
-                if (!underlayShown)
-                    dc.DrawGeometry(ceiling.Tiled ? TileFill : FlushFill, null, ceiling.Footprint);
+                dc.DrawGeometry(ceiling.Fill, null, ceiling.Footprint);
 
                 // Tile joints are drawn once they are far enough apart to read.
-                if (workspace.ShowTileGrid && ceiling.GridLines != null && ceiling.MinPitchMm * _scale >= 3.0)
+                if (workspace.ShowTileGrid && ceiling.GridLines != null && ceiling.MinPitchMm * _scale >= 6.0)
                 {
                     dc.PushClip(ceiling.Footprint);
                     dc.DrawGeometry(null, gridPen, ceiling.GridLines);
                     dc.Pop();
                 }
             }
+            dc.Pop();
         }
 
         private void DrawCompartments(DrawingContext dc, LayoutWorkspace workspace, double pixel)
@@ -282,8 +310,8 @@ namespace FireDetectionLayout.Preview
             {
                 bool selected = ReferenceEquals(visual.Row, workspace.SelectedCompartment);
                 var brush = visual.Row.StatusBrush;
-                var fill = new SolidColorBrush(((SolidColorBrush)brush).Color) { Opacity = selected ? 0.20 : 0.07 };
-                dc.DrawGeometry(fill, FrozenPen(brush, (selected ? 3.0 : 1.5) * pixel), visual.Outline);
+                var fill = selected ? new SolidColorBrush(((SolidColorBrush)brush).Color) { Opacity = 0.10 } : null;
+                dc.DrawGeometry(fill, FrozenPen(brush, (selected ? 2.5 : 1.0) * pixel), visual.Outline);
             }
         }
 
@@ -352,7 +380,7 @@ namespace FireDetectionLayout.Preview
             {
                 bool inFocus = device.CompartmentId == selectedId ||
                                ReferenceEquals(device, _hoverDevice) || ReferenceEquals(device, _pressedDevice);
-                if (device.IsExcluded || !inFocus)
+                if (!workspace.ShowsReach(device.Role) || device.IsExcluded || !inFocus)
                     continue;
 
                 var colour = ((SolidColorBrush)RoleBrush(device.Role)).Color;
@@ -431,12 +459,13 @@ namespace FireDetectionLayout.Preview
 
                 bool live = !device.IsExcluded && approved.Contains(device.CompartmentId);
                 var brush = RoleBrush(device.Role);
-                var pen = FrozenPen(brush, Math.Max(1.5, radius * 0.2));
+                var pen = new Pen(brush, Math.Max(1.5, radius * 0.2))
+                { DashStyle = live || device.IsExcluded ? DashStyles.Solid : DashStyles.Dash };
 
                 if (ReferenceEquals(device, _hoverDevice))
                     dc.DrawEllipse(HoverBrush, null, centre, radius + 6, radius + 6);
 
-                dc.PushOpacity(live ? 1.0 : 0.35);
+                dc.PushOpacity(device.IsExcluded ? 0.45 : 1.0);
                 if (device.Role == DeviceRole.EwisSpeaker)
                     dc.DrawRectangle(Brushes.White, pen, new Rect(centre.X - radius, centre.Y - radius, radius * 2, radius * 2));
                 else
@@ -471,16 +500,22 @@ namespace FireDetectionLayout.Preview
             _ceilings.Clear();
             _compartments.Clear();
 
+            var classifier = new CeilingClassifier();
             foreach (var ceiling in level.Snapshot.Ceilings)
             {
                 if (ceiling.Footprint.OuterRing.Count < 3)
                     continue;
 
-                var visual = new CeilingVisual { Footprint = BuildGeometry(ceiling.Footprint) };
-                var grid = ceiling.TileGrid;
-                if (grid != null && grid.PitchUMm > 0 && grid.PitchVMm > 0)
+                var kind = classifier.ClassifySurface(ceiling, level.Session.Profile.Ceilings);
+                var visual = new CeilingVisual
                 {
-                    visual.Tiled = true;
+                    Footprint = BuildGeometry(ceiling.Footprint),
+                    Fill = kind == CeilingKind.SuspendedTile ? TileFill : kind == CeilingKind.Plasterboard ? FlushFill :
+                        kind == CeilingKind.Unknown ? UnknownFill : OtherFill
+                };
+                var grid = ceiling.TileGrid;
+                if (kind == CeilingKind.SuspendedTile && grid != null && CeilingClassifier.IsSupportedTileGrid(grid))
+                {
                     visual.MinPitchMm = Math.Min(grid.PitchUMm, grid.PitchVMm);
                     var lines = new StreamGeometry();
                     using (var context = lines.Open())
@@ -573,12 +608,27 @@ namespace FireDetectionLayout.Preview
             if (e.ChangedButton != MouseButton.Left)
                 return;
 
+            if (IsMeasuring)
+            {
+                var point = HitDevice(_pressScreen)?.Location ?? ToModel(_pressScreen);
+                if (!_measuringSecondPoint)
+                    _measureStart = point;
+                _measureEnd = point;
+                _measuringSecondPoint = !_measuringSecondPoint;
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+
             if (e.ClickCount == 2)
             {
                 var workspace = Workspace;
                 if (workspace != null && HitDevice(_pressScreen) == null &&
                     workspace.SelectCompartmentAt(ToModel(_pressScreen)) && workspace.SelectedCompartment != null)
+                {
                     ZoomTo(workspace.SelectedCompartment.Model.Boundary.GetBounds(), 0.25);
+                    workspace.RevealSelectedRow();
+                }
                 return;
             }
 
@@ -593,6 +643,11 @@ namespace FireDetectionLayout.Preview
         {
             base.OnMouseMove(e);
             var screen = e.GetPosition(this);
+            if (IsMeasuring && _measuringSecondPoint)
+            {
+                _measureEnd = HitDevice(screen)?.Location ?? ToModel(screen);
+                InvalidateVisual();
+            }
             bool moved = Math.Abs(screen.X - _pressScreen.X) > DragThresholdPixels ||
                          Math.Abs(screen.Y - _pressScreen.Y) > DragThresholdPixels;
 
@@ -628,8 +683,8 @@ namespace FireDetectionLayout.Preview
             if (!ReferenceEquals(hover, _hoverDevice))
             {
                 _hoverDevice = hover;
-                Cursor = hover != null ? Cursors.Hand : Cursors.Arrow;
-                ToolTip = hover != null ? DescribeDevice(hover) : null;
+                Cursor = IsMeasuring ? Cursors.Cross : hover != null ? Cursors.Hand : Cursors.Arrow;
+                ToolTip = !IsMeasuring && hover != null ? DescribeDevice(hover) : null;
                 InvalidateVisual();
             }
         }
@@ -681,11 +736,15 @@ namespace FireDetectionLayout.Preview
 
             if (device != null)
             {
+                Add("Measure to nearest space edge", () => MeasureToBoundary(device));
                 Add(device.IsExcluded ? "Restore this device" : "Cancel this device",
                     () => workspace.ToggleDevice(device.DeviceId));
                 menu.Items.Add(new Separator());
             }
 
+            if (insideSpace && workspace.SelectedCompartment is { } row)
+                Add(row.IsApproved ? "Exclude space from placement" : "Include space for placement",
+                    () => row.IsApproved = !row.IsApproved);
             Add("Add smoke detector here", () => workspace.AddDevice(DeviceRole.SmokeDetector, model), insideSpace);
             Add("Add heat detector here", () => workspace.AddDevice(DeviceRole.HeatDetector, model), insideSpace);
             Add("Add speaker here", () => workspace.AddDevice(DeviceRole.EwisSpeaker, model), insideSpace);
@@ -719,8 +778,36 @@ namespace FireDetectionLayout.Preview
                     bestDistance = distance;
                 }
             }
-
             return best;
+        }
+
+        private void MeasureToBoundary(ProposedDevice device)
+        {
+            var level = Level;
+            if (level == null)
+                return;
+            SetCurrentValue(IsMeasuringProperty, true);
+            _measureStart = device.Location;
+            _measureEnd = level.Session.NearestSpaceEdge(device);
+            _measuringSecondPoint = false;
+            InvalidateVisual();
+        }
+
+        private void DrawMeasurement(DrawingContext dc)
+        {
+            if (_measureStart == null || _measureEnd == null)
+                return;
+            var a = ToScreen(_measureStart);
+            var b = ToScreen(_measureEnd);
+            var pen = FrozenPen(LabelBrush, 1.5);
+            dc.DrawLine(FrozenPen(Brushes.White, 4), a, b);
+            dc.DrawLine(pen, a, b);
+            dc.DrawEllipse(Brushes.White, pen, a, 3, 3);
+            dc.DrawEllipse(Brushes.White, pen, b, 3, 3);
+            var label = CreateText($"{_measureStart.DistanceTo(_measureEnd):N0} mm", 13, LabelBrush, SymbolTypeface);
+            var origin = new Point((a.X + b.X) / 2 + 5, (a.Y + b.Y) / 2);
+            dc.DrawRectangle(Brushes.White, null, new Rect(origin, new Size(label.Width, label.Height)));
+            dc.DrawText(label, origin);
         }
 
         private string DescribeDevice(ProposedDevice device)
@@ -728,7 +815,7 @@ namespace FireDetectionLayout.Preview
             string space = Level?.Session.GetCompartment(device.CompartmentId)?.DisplayName ?? device.CompartmentId;
             string state = device.IsExcluded ? "Cancelled - click to restore" : "Click to cancel, drag to move";
             return $"{device.Role.ToDisplayName()} - {space}\n" +
-                   $"Ceiling height {device.ElevationMm:F0} mm\n{device.Notes}\n{state}";
+                   $"Height above level {device.ElevationMm - (Level?.Snapshot.Metadata.LevelElevationMm ?? 0):F0} mm\n{device.Notes}\n{state}";
         }
 
         // ------------------------------------------------------------------ helpers
@@ -782,7 +869,7 @@ namespace FireDetectionLayout.Preview
         {
             public Geometry Footprint = Geometry.Empty;
             public Geometry? GridLines;
-            public bool Tiled;
+            public Brush Fill = UnknownFill;
             public double MinPitchMm;
         }
 

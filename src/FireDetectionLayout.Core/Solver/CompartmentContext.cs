@@ -133,10 +133,12 @@ namespace FireDetectionLayout.Core.Solver
         public bool IsConvex { get; }
 
         public RoomMetadata? SourceRoom { get; set; }
+        public double FallbackElevationMm { get; set; }
         public string? DiscoveryNote { get; set; }
         public string? SolveError { get; set; }
         public CompartmentCeilingAnalysis Ceiling { get; set; } = new CompartmentCeilingAnalysis();
         public List<CeilingZone> CeilingZones { get; } = new List<CeilingZone>();
+        public List<CeilingZone> SoffitZones { get; } = new List<CeilingZone>();
         public List<TileZone> TileZones { get; } = new List<TileZone>();
 
         /// <summary>Plan outlines of ceiling fixtures (lights, diffusers, grilles) a device cannot share a spot with.</summary>
@@ -157,6 +159,7 @@ namespace FireDetectionLayout.Core.Solver
         public bool DefaultIncludeSpeakers { get; set; } = true;
         public DeviceRole DefaultDetectorKind { get; set; } = DeviceRole.SmokeDetector;
         public bool HasUserDeviceOverride { get; set; }
+        public bool ExcludedFromPlacementByUser { get; set; }
         public bool HasUserDetectorKindOverride { get; set; }
         public List<string> RuleNotes { get; } = new List<string>();
 

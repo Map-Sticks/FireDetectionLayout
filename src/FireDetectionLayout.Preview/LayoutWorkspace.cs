@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.ComponentModel;
+using System.Windows.Data;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -33,7 +35,19 @@ namespace FireDetectionLayout.Preview
         private bool _hasResults;
 
         [ObservableProperty]
-        private bool _showCoverage = true;
+        private bool _showSmokeReach = true;
+        [ObservableProperty]
+        private bool _showHeatReach = true;
+        [ObservableProperty]
+        private bool _showSpeakerReach = true;
+
+        [ObservableProperty]
+        private string _spaceSearch = string.Empty;
+
+        public ICollectionView? VisibleRows { get; private set; }
+
+        public bool ShowsReach(DeviceRole role) => role == DeviceRole.EwisSpeaker ? ShowSpeakerReach :
+            role == DeviceRole.HeatDetector ? ShowHeatReach : ShowSmokeReach;
 
         [ObservableProperty]
         private bool _showTileGrid = true;
@@ -72,6 +86,7 @@ namespace FireDetectionLayout.Preview
 
         /// <summary>Raised when the drawing should zoom to one space.</summary>
         public event EventHandler<CompartmentRow>? ZoomToCompartmentRequested;
+        public event EventHandler<CompartmentRow>? RevealRowRequested;
 
         public IEnumerable<PlacementPlan> Plans => Levels.Select(level => level.Plan);
 
@@ -200,9 +215,17 @@ namespace FireDetectionLayout.Preview
             return true;
         }
 
+        public void RevealSelectedRow()
+        {
+            if (SelectedCompartment is { } row)
+                RevealRowRequested?.Invoke(this, row);
+        }
+
         private void SelectCompartment(LevelLayout level, string compartmentId)
         {
             var row = level.Rows.FirstOrDefault(r => r.CompartmentId == compartmentId);
+            if (row != null && VisibleRows?.Contains(row) == false)
+                SpaceSearch = string.Empty;
             if (row != null && !ReferenceEquals(row, SelectedCompartment))
                 SelectedCompartment = row;
         }
@@ -242,9 +265,15 @@ namespace FireDetectionLayout.Preview
         private void UpdateDetails()
         {
             var row = SelectedCompartment;
-            SelectedCompartmentDetails = row == null
-                ? "Select a space to review its notes."
-                : string.IsNullOrEmpty(row.Layout) ? row.Notes : $"Layout: {row.Layout}{Environment.NewLine}{row.Notes}";
+            if (row == null)
+            {
+                SelectedCompartmentDetails = "Select a space to review its notes.";
+                return;
+            }
+            string type = string.IsNullOrWhiteSpace(row.Model.PrimaryCeilingTypeName) ? "" : $" - {row.Model.PrimaryCeilingTypeName}";
+            string layout = string.IsNullOrEmpty(row.Layout) ? "" : $"Layout: {row.Layout}{Environment.NewLine}";
+            SelectedCompartmentDetails = $"Ceiling: {row.Ceiling}{type}. Layout height: " +
+                $"{row.ElevationMm - row.Level.Snapshot.Metadata.LevelElevationMm:F0} mm above level.{Environment.NewLine}{layout}{row.Notes}";
         }
 
         partial void OnSelectedCompartmentChanged(CompartmentRow? value)
@@ -255,12 +284,47 @@ namespace FireDetectionLayout.Preview
 
         partial void OnSelectedLevelChanged(LevelLayout? value)
         {
-            SelectedCompartment = value?.Rows.FirstOrDefault();
+            VisibleRows = value == null ? null : new ListCollectionView(value.Rows) { Filter = MatchesSearch, IsLiveSorting = true };
+            OnPropertyChanged(nameof(VisibleRows));
+            SelectedCompartment = VisibleRows?.Cast<CompartmentRow>().FirstOrDefault();
             ViewResetRequested?.Invoke(this, EventArgs.Empty);
             LayoutChanged?.Invoke(this, EventArgs.Empty);
         }
 
-        partial void OnShowCoverageChanged(bool value) => LayoutChanged?.Invoke(this, EventArgs.Empty);
+        private bool MatchesSearch(object item)
+        {
+            var row = (CompartmentRow)item;
+            string term = SpaceSearch.Trim();
+            return row.DisplayName.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                row.Model.RoomNames.Any(name => name.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        partial void OnSpaceSearchChanged(string value) => VisibleRows?.Refresh();
+
+        [RelayCommand]
+        private void ExcludeMatches() => SetMatchesApproved(false);
+
+        [RelayCommand]
+        private void IncludeGreenMatches() => SetMatchesApproved(true);
+
+        private void SetMatchesApproved(bool approved)
+        {
+            var level = SelectedLevel;
+            if (VisibleRows == null || level == null)
+                return;
+            var ids = VisibleRows.Cast<CompartmentRow>()
+                .Where(row => !approved || (!row.IsApproved && row.Model.Status == CompartmentStatus.Green))
+                .Select(row => row.CompartmentId).ToArray();
+            if (ids.Length == 0)
+                return;
+            level.Session.SetCompartmentsApproved(ids, approved);
+            NotifyLayoutChanged(level);
+            VisibleRows.Refresh();
+        }
+
+        partial void OnShowSmokeReachChanged(bool value) => LayoutChanged?.Invoke(this, EventArgs.Empty);
+        partial void OnShowHeatReachChanged(bool value) => LayoutChanged?.Invoke(this, EventArgs.Empty);
+        partial void OnShowSpeakerReachChanged(bool value) => LayoutChanged?.Invoke(this, EventArgs.Empty);
         partial void OnShowTileGridChanged(bool value) => LayoutChanged?.Invoke(this, EventArgs.Empty);
         partial void OnShowFixturesChanged(bool value) => LayoutChanged?.Invoke(this, EventArgs.Empty);
         partial void OnShowUnderlayChanged(bool value) => LayoutChanged?.Invoke(this, EventArgs.Empty);

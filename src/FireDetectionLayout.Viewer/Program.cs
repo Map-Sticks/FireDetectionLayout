@@ -133,7 +133,7 @@ public static class Program
         foreach (var level in workspace.Levels)
         {
             string path = Path.Combine(folder, $"plan_{SafeName(level.LevelName)}.svg");
-            File.WriteAllText(path, PlanSvgRenderer.Render(level.Snapshot, level.Plan));
+            File.WriteAllText(path, PlanSvgRenderer.Render(level.Snapshot, level.Plan, level.Session.Profile.Ceilings));
         }
 
         MessageBox.Show($"Drawings written to {folder}", "Fire Layout Viewer");

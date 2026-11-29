@@ -82,7 +82,8 @@ Coverage is checked on a room-aligned sampling of the ceiling. Each sampled patc
 | `300x300` | Tile centre | Tile centres 600 apart |
 | Flush / plasterboard | Grid node | Straddling the node along the room, 600 apart |
 | Tile field with flush margin | Tile centres first | Margin positions only when the tiles cannot reach the walls (amber) |
-| Exposed soffit / no ceiling | Grid node at soffit height | As flush (amber: confirm mounting) |
+| Unknown finish / no ceiling found | Flush grid; use measured height, otherwise the configured fallback above level (2700 mm by default) | Review type, mounting and height before approving |
+| Measured exposed soffit | Grid node at soffit height | As flush; confirm mounting before approval |
 | Sloped | Not laid out | |
 
 Tile snapping prefers, in order: required wall distance, a tile not occupied by a light or diffuser, an uncut tile. Equidistant tiles resolve towards the middle of the room so the layout stays symmetric. A tile arrangement that breaches the wall distance in a narrow corridor loses to one that does not, which is how the pair turns to follow the corridor whichever way the tiles run.

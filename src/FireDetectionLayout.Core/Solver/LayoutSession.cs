@@ -32,12 +32,15 @@ namespace FireDetectionLayout.Core.Solver
             new Dictionary<string, CompartmentContext>(StringComparer.Ordinal);
         private readonly Dictionary<string, List<ExistingFireDevice>> _existingByCompartment =
             new Dictionary<string, List<ExistingFireDevice>>(StringComparer.Ordinal);
-        private double _referenceCeilingElevationMm;
 
         public LayoutSession(SceneSnapshot snapshot, RuleProfile? profile = null, LayoutSession? previous = null)
         {
             Snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
             Profile = profile ?? RuleProfile.CreateAs1670Default();
+            if (profile == null)
+                Profile.Layout.DefaultCeilingHeightMm = snapshot.Metadata.DefaultCeilingHeightMm;
+            if (!LayoutOptions.IsValidCeilingHeight(Profile.Layout.DefaultCeilingHeightMm))
+                throw new ArgumentOutOfRangeException(nameof(LayoutOptions.DefaultCeilingHeightMm), LayoutOptions.InvalidCeilingHeightMessage);
             Plan = new PlacementPlan
             {
                 ProfileName = Profile.ProfileName,
@@ -82,6 +85,14 @@ namespace FireDetectionLayout.Core.Solver
 
         /// <summary>Spacing requirements currently applied to one device kind.</summary>
         public DeviceSpacing GetSpacing(DeviceRole role) => Profile.GetSpacing(role);
+
+        public Point2D NearestSpaceEdge(ProposedDevice device)
+        {
+            var edge = _byId[device.CompartmentId].Boundary;
+            var centre = edge.Factory.CreatePoint(new Coordinate(device.Location.X, device.Location.Y));
+            var nearest = NetTopologySuite.Operation.Distance.DistanceOp.NearestPoints(centre, edge)[1];
+            return new Point2D(nearest.X, nearest.Y);
+        }
 
         // ------------------------------------------------------------------ whole-level actions
 
@@ -152,12 +163,21 @@ namespace FireDetectionLayout.Core.Solver
 
         public bool SetCompartmentApproved(string compartmentId, bool approved)
         {
-            if (!_byId.TryGetValue(compartmentId, out var ctx))
+            if (!_byId.ContainsKey(compartmentId))
                 return false;
-
-            ctx.Compartment.IsApprovedForPlacement = approved && ctx.Devices.Any(d => !d.IsExcluded);
-            BuildSummary();
+            SetCompartmentsApproved(new[] { compartmentId }, approved);
             return true;
+        }
+
+        public void SetCompartmentsApproved(IEnumerable<string> compartmentIds, bool approved)
+        {
+            foreach (var id in compartmentIds)
+            {
+                var ctx = _byId[id];
+                ctx.ExcludedFromPlacementByUser = !approved;
+                ctx.Compartment.IsApprovedForPlacement = approved && !ctx.IsWithheld && ctx.Devices.Any(d => !d.IsExcluded);
+            }
+            BuildSummary();
         }
 
         // ------------------------------------------------------------------ per-device actions
@@ -174,7 +194,7 @@ namespace FireDetectionLayout.Core.Solver
             Verify(ctx, autoApprove: false);
 
             // Cancelling the last device takes the space out of the placement; restoring one puts it back.
-            if (!excluded && !hadLiveDevices && ctx.Compartment.Status != CompartmentStatus.Red)
+            if (!excluded && !hadLiveDevices && ctx.Compartment.Status != CompartmentStatus.Red && !ctx.Compartment.RequiresCeilingReview)
                 ctx.Compartment.IsApprovedForPlacement = true;
 
             BuildSummary();
@@ -229,7 +249,7 @@ namespace FireDetectionLayout.Core.Solver
             RefreshDeviceHosting(ctx, device, "Added by user.");
             ctx.Devices.Add(device);
             ctx.Compartment.IsUserModified = true;
-            if (ctx.Compartment.Status == CompartmentStatus.Skipped)
+            if (ctx.Compartment.Status == CompartmentStatus.Skipped && !ctx.Compartment.RequiresCeilingReview)
                 ctx.Compartment.IsApprovedForPlacement = true;
             Verify(ctx, autoApprove: false);
             RebuildPlan();
@@ -303,6 +323,7 @@ namespace FireDetectionLayout.Core.Solver
                           Math.Abs(c.AreaSqM - compartment.AreaSqM) <= 0.05);
                 if (reviewed != null)
                 {
+                    ctx.ExcludedFromPlacementByUser = !reviewed.IsApprovedForPlacement;
                     ctx.HasUserDeviceOverride = true;
                     compartment.IncludeDetectors = reviewed.IncludeDetectors;
                     compartment.IncludeSpeakers = reviewed.IncludeSpeakers;
@@ -380,15 +401,13 @@ namespace FireDetectionLayout.Core.Solver
         private void DiscoverCompartments()
         {
             var metadata = Snapshot.Metadata;
-            _referenceCeilingElevationMm = Snapshot.Ceilings.Count > 0
-                ? Snapshot.Ceilings.Average(c => c.UndersideElevationMm)
-                : Snapshot.Soffits.Count > 0
-                    ? Snapshot.Soffits.Average(s => s.UndersideElevationMm)
-                    : metadata.LevelElevationMm + metadata.DefaultCeilingHeightMm;
+            double referenceCeilingElevationMm = Snapshot.Ceilings.Average(c => c.UndersideElevationMm)
+                ?? Snapshot.Soffits.Average(s => s.UndersideElevationMm)
+                ?? metadata.LevelElevationMm + Profile.Layout.DefaultCeilingHeightMm;
 
             // Stage 1: physical compartments from walls and ceiling-level downstands.
             var wallResult = _polygonizer.BuildCompartments(
-                Snapshot.Walls, metadata.LevelElevationMm, _referenceCeilingElevationMm, Profile.SmokeDetection,
+                Snapshot.Walls, metadata.LevelElevationMm, referenceCeilingElevationMm, Profile.SmokeDetection,
                 Snapshot.Ceilings);
             Plan.UnresolvedOpenEdges.AddRange(wallResult.DanglingEdges);
             Plan.Warnings.AddRange(Snapshot.Diagnostics);
@@ -461,15 +480,21 @@ namespace FireDetectionLayout.Core.Solver
         {
             var compartment = ctx.Compartment;
             var metadata = Snapshot.Metadata;
-            double fallbackElevationMm = ctx.SourceRoom != null && ctx.SourceRoom.UnboundedHeightMm >= 1800.0
-                ? metadata.LevelElevationMm + ctx.SourceRoom.UnboundedHeightMm
-                : _referenceCeilingElevationMm;
+            double fallbackElevationMm = metadata.LevelElevationMm + Profile.Layout.DefaultCeilingHeightMm;
+            ctx.FallbackElevationMm = fallbackElevationMm;
 
             var analysis = _ceilingClassifier.AnalyzeCompartment(
                 compartment.Boundary, Snapshot.Ceilings, fallbackElevationMm, Profile.Ceilings, Snapshot.Soffits);
             ctx.Ceiling = analysis;
             compartment.CeilingKind = analysis.Kind;
+            compartment.MeasuredSoffitElementId = analysis.PrimarySoffit?.ElementId;
+            compartment.PrimaryCeilingTypeName = (analysis.PrimaryCeiling ?? analysis.PrimarySoffit)?.TypeName;
             compartment.CeilingElevationMm = Math.Round(analysis.DominantElevationMm, 1);
+            compartment.RequiresCeilingReview = analysis.Kind == CeilingKind.ExposedOrNone ||
+                analysis.Kind == CeilingKind.Unknown || analysis.OverlappingCeilings.Any(o =>
+                    o.Kind == CeilingKind.Unknown || !o.Ceiling.UndersideElevationMm.HasValue ||
+                    (Profile.Layout.CoordinateWithCeilingGrid && o.Kind == CeilingKind.SuspendedTile &&
+                     (!o.HasTileGrid || !o.Ceiling.TileGrid!.IsOriginVerified)));
 
             ctx.BaseNotes.Clear();
             ctx.BaseStatus = CompartmentStatus.Green;
@@ -477,6 +502,11 @@ namespace FireDetectionLayout.Core.Solver
             if (!string.IsNullOrWhiteSpace(ctx.DiscoveryNote))
                 ctx.BaseNotes.Add(ctx.DiscoveryNote!);
             ctx.BaseNotes.AddRange(analysis.Notes);
+            if ((analysis.Kind == CeilingKind.ExposedOrNone && analysis.PrimarySoffit == null) ||
+                analysis.OverlappingCeilings.Any(o => !o.Ceiling.UndersideElevationMm.HasValue))
+            {
+                ctx.BaseNotes.Add($"Where no measured height is available, using configured height {Profile.Layout.DefaultCeilingHeightMm:F0} mm above level; verify before approval.");
+            }
 
             double heightMm = compartment.CeilingElevationMm - metadata.LevelElevationMm;
             if (heightMm > Profile.SmokeDetection.StandardFlatCeilingMaxHeightMm)
@@ -494,11 +524,11 @@ namespace FireDetectionLayout.Core.Solver
             if (otherExisting > 0)
                 ctx.BaseNotes.Add($"{otherExisting} other existing fire device(s) in compartment.");
 
-            if (analysis.Kind == CeilingKind.ExposedOrNone && ctx.BaseStatus == CompartmentStatus.Green)
+            if (compartment.RequiresCeilingReview && ctx.BaseStatus == CompartmentStatus.Green)
                 ctx.BaseStatus = CompartmentStatus.Amber;
 
             // Sloped ceilings and unreadable geometry are never laid out automatically.
-            if (analysis.Kind == CeilingKind.Sloped || analysis.Kind == CeilingKind.Unknown || analysis.HasGeometryError)
+            if (analysis.Kind == CeilingKind.Sloped || analysis.HasGeometryError)
             {
                 ctx.BaseStatus = CompartmentStatus.Red;
                 ctx.IsWithheld = true;
@@ -506,7 +536,7 @@ namespace FireDetectionLayout.Core.Solver
 
             ctx.CeilingZones.Clear();
             ctx.TileZones.Clear();
-            if (!ctx.IsWithheld && analysis.Kind != CeilingKind.ExposedOrNone)
+            if (!ctx.IsWithheld)
             {
                 bool gridlessTile = false;
                 foreach (var overlap in analysis.OverlappingCeilings)
@@ -515,7 +545,7 @@ namespace FireDetectionLayout.Core.Solver
                     if (footprint == null)
                         continue;
 
-                    if (overlap.HasTileGrid && Profile.Layout.CoordinateWithCeilingGrid)
+                    if (analysis.Kind != CeilingKind.ExposedOrNone && overlap.HasTileGrid && Profile.Layout.CoordinateWithCeilingGrid)
                     {
                         var zone = new TileZone(overlap.Ceiling, footprint, overlap.Ceiling.TileGrid!);
                         ctx.TileZones.Add(zone);
@@ -531,13 +561,21 @@ namespace FireDetectionLayout.Core.Solver
                 if (gridlessTile && Profile.Layout.CoordinateWithCeilingGrid)
                 {
                     ctx.BaseNotes.Add(
-                        "Tile ceiling has no readable grid (no model surface pattern); laid out on the room grid without tile snapping.");
+                        "Tile ceiling has no readable supported grid; laid out on the room grid without tile snapping. Confirm tile set-out.");
                 }
             }
 
             // Fixtures in this ceiling that a device cannot share a tile with.
             ctx.FixtureBoxes.Clear();
             var spaceBounds = compartment.Boundary.GetBounds();
+            ctx.SoffitZones.Clear();
+            foreach (var soffit in Snapshot.Soffits.Where(s => s.UndersideElevationMm.HasValue &&
+                spaceBounds.Intersects(s.Footprint.GetBounds(), 10)).OrderBy(s => s.UndersideElevationMm))
+            {
+                var footprint = WallGraphPolygonizer.TryToValidNtsPolygon(soffit.Footprint);
+                if (footprint != null)
+                    ctx.SoffitZones.Add(new CeilingZone(soffit, CeilingKind.ExposedOrNone, footprint));
+            }
             foreach (var obstacle in Snapshot.Obstacles)
             {
                 if (obstacle.Category == MepObstacleCategory.Sprinkler ||
@@ -604,7 +642,7 @@ namespace FireDetectionLayout.Core.Solver
         private void CarryOverUserChoices(LayoutSession previous)
         {
             var overridden = previous._contexts
-                .Where(c => c.HasUserDeviceOverride || c.HasUserDetectorKindOverride)
+                .Where(c => c.HasUserDeviceOverride || c.HasUserDetectorKindOverride || c.ExcludedFromPlacementByUser)
                 .ToList();
             if (overridden.Count == 0)
                 return;
@@ -624,6 +662,7 @@ namespace FireDetectionLayout.Core.Solver
                 if (old == null)
                     continue;
 
+                ctx.ExcludedFromPlacementByUser = old.ExcludedFromPlacementByUser;
                 if (old.HasUserDeviceOverride)
                 {
                     ctx.HasUserDeviceOverride = true;
@@ -947,61 +986,48 @@ namespace FireDetectionLayout.Core.Solver
             string? leadingNote,
             bool preservePlacement = false)
         {
-            var compartment = ctx.Compartment;
             var notes = new List<string>();
             if (!string.IsNullOrEmpty(leadingNote))
                 notes.Add(leadingNote!);
 
             bool keepExisting = preservePlacement || !string.IsNullOrEmpty(device.ExistingElementId);
-            double existingElevation = device.ElevationMm;
-            double existingRotation = device.RotationDegrees;
-
             var tileZone = FindTileModule(ctx, device.Location);
-            device.WasSnappedToTile = tileZone != null;
-            device.RotationDegrees = keepExisting ? existingRotation : ctx.Frame.AngleDegrees;
-
-            if (tileZone != null)
+            CeilingZone? host = tileZone;
+            foreach (var zone in ctx.CeilingZones)
             {
-                device.HostCeilingElementId = tileZone.Ceiling.ElementId;
-                device.HostCeilingKind = CeilingKind.SuspendedTile;
-                if (!keepExisting || existingElevation <= 0.0)
-                    device.ElevationMm = Math.Round(tileZone.Ceiling.UndersideElevationMm, 1);
-                notes.Add(tileZone.Grid.IsOriginVerified
+                if (zone.Contains(device.Location) &&
+                    (host == null || (zone.Ceiling.UndersideElevationMm ?? ctx.FallbackElevationMm) <
+                                     (host.Ceiling.UndersideElevationMm ?? ctx.FallbackElevationMm)))
+                    host = zone;
+            }
+
+            var soffit = host?.Ceiling.UndersideElevationMm == null
+                ? ctx.SoffitZones.FirstOrDefault(z => z.Contains(device.Location))?.Ceiling : null;
+            device.HostCeilingElementId = host?.Ceiling.ElementId ?? soffit?.ElementId;
+            device.HostCeilingKind = host?.Kind ?? CeilingKind.ExposedOrNone;
+            device.WasSnappedToTile = tileZone != null && ReferenceEquals(tileZone, host);
+            if (!keepExisting)
+            {
+                device.RotationDegrees = ctx.Frame.AngleDegrees;
+                device.ElevationMm = Math.Round(host?.Ceiling.UndersideElevationMm ?? soffit?.UndersideElevationMm ?? ctx.FallbackElevationMm, 1);
+            }
+            if (device.WasSnappedToTile)
+            {
+                notes.Add(tileZone!.Grid.IsOriginVerified
                     ? "On tile centre."
                     : "On pattern-grid tile centre (origin unverified - confirm).");
             }
-            else if (compartment.CeilingKind == CeilingKind.ExposedOrNone)
-            {
-                device.HostCeilingElementId = ctx.Ceiling.PrimarySoffit?.ElementId;
-                device.HostCeilingKind = CeilingKind.ExposedOrNone;
-                if (!keepExisting || existingElevation <= 0.0)
-                    device.ElevationMm = compartment.CeilingElevationMm;
-                notes.Add(ctx.Ceiling.PrimarySoffit != null
-                    ? "Placed on exposed soffit (no ceiling) - confirm mounting."
-                    : "Placed at fallback elevation (no ceiling/soffit) - confirm mounting.");
-            }
             else
             {
-                // Under several ceilings (bulkhead below a higher ceiling) the lowest one hosts the device.
-                CeilingZone? host = null;
-                foreach (var zone in ctx.CeilingZones)
-                {
-                    if (zone.Contains(device.Location) &&
-                        (host == null || zone.Ceiling.UndersideElevationMm < host.Ceiling.UndersideElevationMm))
-                        host = zone;
-                }
-
-                device.HostCeilingElementId = host?.Ceiling.ElementId ?? ctx.Ceiling.PrimaryCeiling?.ElementId;
-                device.HostCeilingKind = CeilingKind.Plasterboard;
-                if (!keepExisting || existingElevation <= 0.0)
-                {
-                    device.ElevationMm = host != null
-                        ? Math.Round(host.Ceiling.UndersideElevationMm, 1)
-                        : compartment.CeilingElevationMm;
-                }
                 notes.Add(ctx.TileZones.Count > 0
                     ? "Placed off the tile field to maintain wall reach."
                     : "Aligned to room grid.");
+                if (host == null)
+                    notes.Add(soffit == null
+                        ? "No ceiling or soffit here; assuming flush layout at fallback height. Confirm mounting."
+                        : "No ceiling here; assuming flush layout on the measured soffit. Confirm mounting.");
+                else if (host.Kind == CeilingKind.Unknown)
+                    notes.Add("Unknown finish; assuming flush mounting. Confirm before approval.");
             }
 
             device.WasNudgedForObstacle = HasObstacleConflict(device, out string obstacleNote);
@@ -1139,6 +1165,13 @@ namespace FireDetectionLayout.Core.Solver
             }
 
             var active = ctx.Devices.Where(d => !d.IsExcluded).ToList();
+            if (active.Any(d => d.HostCeilingKind == CeilingKind.ExposedOrNone) && !compartment.RequiresCeilingReview)
+            {
+                compartment.RequiresCeilingReview = true;
+                compartment.IsApprovedForPlacement = false;
+            }
+            if (compartment.RequiresCeilingReview)
+                Raise(CompartmentStatus.Amber, "Review ceiling finish, height and mounting before approving this space.");
             var detectors = active.Where(d => d.Role.IsDetector()).ToList();
             var speakers = active.Where(d => d.Role == DeviceRole.EwisSpeaker).ToList();
             compartment.ProposedDetectorCount = detectors.Count;
@@ -1240,7 +1273,7 @@ namespace FireDetectionLayout.Core.Solver
             compartment.Status = status;
             compartment.Notes = notes.Distinct().ToList();
             if (autoApprove)
-                compartment.IsApprovedForPlacement = status != CompartmentStatus.Red;
+                compartment.IsApprovedForPlacement = status != CompartmentStatus.Red && !compartment.RequiresCeilingReview;
             else if (active.Count == 0)
                 compartment.IsApprovedForPlacement = false;
         }
@@ -1330,6 +1363,9 @@ namespace FireDetectionLayout.Core.Solver
 
         private void BuildSummary()
         {
+            foreach (var ctx in _contexts)
+                if (ctx.ExcludedFromPlacementByUser)
+                    ctx.Compartment.IsApprovedForPlacement = false;
             var approved = new HashSet<string>(
                 Plan.Compartments.Where(c => c.IsApprovedForPlacement).Select(c => c.CompartmentId));
             var placeable = Plan.Devices.Where(d => !d.IsExcluded && approved.Contains(d.CompartmentId)).ToList();

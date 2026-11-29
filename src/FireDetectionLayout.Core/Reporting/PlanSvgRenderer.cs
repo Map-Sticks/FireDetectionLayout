@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using FireDetectionLayout.Core.Models;
+using FireDetectionLayout.Core.Geometry;
 
 namespace FireDetectionLayout.Core.Reporting
 {
@@ -16,7 +17,7 @@ namespace FireDetectionLayout.Core.Reporting
         private const double MarginMm = 1500.0;
         private const int MaxTileLinesPerCeiling = 1500;
 
-        public static string Render(SceneSnapshot snapshot, PlacementPlan plan)
+        public static string Render(SceneSnapshot snapshot, PlacementPlan plan, CeilingClassificationRules? rules = null)
         {
             var bounds = ComputeBounds(snapshot, plan);
             double width = bounds.Width + 2 * MarginMm;
@@ -55,16 +56,23 @@ namespace FireDetectionLayout.Core.Reporting
 
             // Ceilings and their tile grids.
             int clipIndex = 0;
+            var classifier = new CeilingClassifier();
+            rules ??= new CeilingClassificationRules();
+            foreach (var space in plan.Compartments)
+                svg.Append("<path d=\"").Append(Path(space.Boundary)).Append("\" fill-rule=\"evenodd\" fill=\"")
+                    .Append(space.MeasuredSoffitElementId != null ? "#e1e4e6" : "#e8dcf7").Append("\"/>\n");
             foreach (var ceiling in snapshot.Ceilings)
             {
                 if (ceiling.Footprint.OuterRing.Count < 3)
                     continue;
 
-                bool tiled = ceiling.TileGrid != null && ceiling.TileGrid.PitchUMm > 0 && ceiling.TileGrid.PitchVMm > 0;
+                var kind = classifier.ClassifySurface(ceiling, rules);
+                bool tiled = kind == CeilingKind.SuspendedTile;
                 string path = Path(ceiling.Footprint);
                 svg.Append("<path d=\"").Append(path).Append("\" fill-rule=\"evenodd\" fill=\"")
-                    .Append(tiled ? "#f3f7fb" : "#faf7f0").Append("\" stroke=\"none\"/>\n");
-                if (!tiled)
+                    .Append(tiled ? "#f0f6fb" : kind == CeilingKind.Unknown ? "#e8dcf7" :
+                        kind == CeilingKind.Plasterboard ? "#faf7ee" : "#e1e4e6").Append("\" stroke=\"none\"/>\n");
+                if (!tiled || !CeilingClassifier.IsSupportedTileGrid(ceiling.TileGrid))
                     continue;
 
                 string clipId = "ceiling" + clipIndex++;

@@ -68,6 +68,11 @@
                     </StackPanel>
                     <CheckBox Content="Coordinate with ceiling tile grids" IsChecked="{Binding CoordinateWithCeilingGrid, Mode=TwoWay}"
                               ToolTip="Ticked: devices sit on tile centres. Unticked: layout only - a symmetric room grid that ignores the tile set-out."/>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <TextBlock Text="Assumed ceiling above level (mm):" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox Width="56" Text="{Binding DefaultCeilingHeightMm, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="Height above level when no local ceiling or soffit underside is measured. Verify before placement."/>
+                    </StackPanel>
                 </StackPanel>
             </GroupBox>
 
@@ -143,13 +148,19 @@
                       DisplayMemberPath="LevelName" Margin="0,0,0,4"
                       Visibility="{Binding Workspace.HasResults, Converter={StaticResource BoolToVisibility}}"/>
 
-            <DataGrid ItemsSource="{Binding Workspace.SelectedLevel.Rows}"
+            <DockPanel Margin="0,0,0,4" Visibility="{Binding Workspace.HasResults, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="Find space: " VerticalAlignment="Center"/>
+                <TextBox Text="{Binding Workspace.SpaceSearch, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="Search by space number or name"/>
+            </DockPanel>
+            <DataGrid ItemsSource="{Binding Workspace.VisibleRows}"
+                      IsReadOnly="True"
                       SelectedItem="{Binding Workspace.SelectedCompartment, Mode=TwoWay}"
                       AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                       HeadersVisibility="Column" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#E5E7EB"
                       SelectionMode="Single" Height="230">
                 <DataGrid.Columns>
-                    <DataGridTemplateColumn Header="Place" Width="42">
+                    <DataGridTemplateColumn Header="Place" Width="55" SortMemberPath="IsApproved">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <CheckBox IsChecked="{Binding IsApproved, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"

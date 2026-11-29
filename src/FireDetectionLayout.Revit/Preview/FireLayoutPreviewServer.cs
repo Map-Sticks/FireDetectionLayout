@@ -75,9 +75,15 @@ namespace FireDetectionLayout.Revit.Preview
 
             foreach (var group in lines.GroupBy(line => line.ColorKey))
             {
-                if (DrawContext.IsInterrupted())
-                    return;
-                DrawLines(group.ToList());
+                // DirectContext3D line indices are 16-bit. Large unapproved levels can share one colour.
+                const int maxLines = 32767;
+                var batch = group.ToList();
+                for (int start = 0; start < batch.Count; start += maxLines)
+                {
+                    if (DrawContext.IsInterrupted())
+                        return;
+                    DrawLines(batch.Count <= maxLines ? batch : batch.GetRange(start, Math.Min(maxLines, batch.Count - start)));
+                }
             }
         }
 
@@ -110,7 +116,7 @@ namespace FireDetectionLayout.Revit.Preview
 
             var approvedIds = new HashSet<string>(
                 plan.Compartments.Where(c => c.IsApprovedForPlacement).Select(c => c.CompartmentId));
-            foreach (var device in plan.Devices.Where(d => !d.IsExcluded && approvedIds.Contains(d.CompartmentId)))
+            foreach (var device in plan.Devices.Where(d => !d.IsExcluded))
             {
                 double angle = device.RotationDegrees * Math.PI / 180.0;
                 var axisU = new Point2D(Math.Cos(angle), Math.Sin(angle));
@@ -129,16 +135,20 @@ namespace FireDetectionLayout.Revit.Preview
                     AddRing(lines, corners, device.ElevationMm, color);
                 }
 
+                int markerColor = !approvedIds.Contains(device.CompartmentId) ? ColorKey(120, 120, 120) :
+                    device.Role == DeviceRole.EwisSpeaker ? ColorKey(124, 58, 237) :
+                    device.Role == DeviceRole.HeatDetector ? ColorKey(234, 88, 12) : ColorKey(20, 190, 220);
+                double reach = wallReachMm(device.Role);
+                if (reach > 0)
+                    AddSquare(reach, markerColor);
                 if (device.Role == DeviceRole.EwisSpeaker)
                 {
-                    AddSquare(MarkerHalfSizeMm, ColorKey(124, 58, 237));
+                    AddSquare(MarkerHalfSizeMm, markerColor);
                     continue;
                 }
 
-                int markerColor = device.Role == DeviceRole.HeatDetector ? ColorKey(234, 88, 12) : ColorKey(20, 190, 220);
                 AddLine(lines, Local(-MarkerHalfSizeMm, 0), Local(MarkerHalfSizeMm, 0), device.ElevationMm, markerColor);
                 AddLine(lines, Local(0, -MarkerHalfSizeMm), Local(0, MarkerHalfSizeMm), device.ElevationMm, markerColor);
-                AddSquare(wallReachMm(device.Role), ColorKey(40, 145, 210));
             }
             return lines.ToArray();
         }

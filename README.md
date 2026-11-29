@@ -29,6 +29,14 @@ Built with **Nice3point.Revit.Sdk** (`Revit 2023-2027`) on an **Extract -> Solve
 4. **Open preview**, review and adjust.
 5. **Place in Revit**.
 
+**Review without placing:** proposals are visible even when *Place* is off (dashed symbols in the preview, grey in the Revit overlay). Type a partial room number or name in **Find space**. Click **Place** in the table header to sort either way. **Exclude matches** unticks the listed spaces on this level; **Include green** ticks only the listed green spaces. An empty search lists the entire level. Neither action places devices.
+
+Double-click empty space inside a room on the drawing to zoom and scroll to its row (a search hiding it is cleared). Right-click inside the room to exclude or include it directly. **Wall reach** can be shown independently for smoke, heat and speakers; these controls change the drawing, not the rules.
+
+**Measure** takes two clicks and reports horizontal distance in millimetres. Click a device to use its centre, or right-click it and choose **Measure to nearest space edge**. The latter uses the analysed boundary, including holes: for wall-bounded spaces this is the wall face; a room separation or ceiling-derived boundary is not necessarily a physical wall. Turn Measure off to resume editing.
+
+**Read the ceilings:** blue is suspended tile; grid lines indicate the extracted module and appear when zoomed in. Cream is flush, lilac is unknown, and grey indicates sloped ceilings or an exposed soffit. A coordination hatch on a flush finish is not a tile joint. Turn off **Revit view** to hide patterns baked into the captured view. Read the selected space's notes for assumptions; unknown finishes use a flush layout, and where height cannot be established the configurable fallback starts at 2700 mm above the level.
+
 Status colours: green meets the rules, amber needs a look (exposed soffit, tile grid origin not confirmed, device closer to a wall than required), red does not meet the rules and is held back unless you tick *Place*.
 
 The rule profile, family mapping and any picked tile grid origins are remembered per project in `%APPDATA%\FireDetectionLayout\Projects`. Room-type rules (rooms that get no devices, detector-only, speaker-only or heat by name) are edited in that file.

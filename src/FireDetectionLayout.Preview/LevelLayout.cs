@@ -130,7 +130,7 @@ namespace FireDetectionLayout.Preview
                     case CeilingKind.SuspendedTile: return "Tile (no grid)";
                     case CeilingKind.Plasterboard: return "Flush";
                     case CeilingKind.MixedFinish: return "Mixed";
-                    case CeilingKind.ExposedOrNone: return "Exposed";
+                    case CeilingKind.ExposedOrNone: return Model.MeasuredSoffitElementId == null ? "No ceiling found" : "Soffit";
                     case CeilingKind.Sloped: return "Sloped";
                     default: return "Unknown";
                 }

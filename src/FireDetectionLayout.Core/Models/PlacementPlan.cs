@@ -79,6 +79,9 @@ namespace FireDetectionLayout.Core.Models
         public double AreaSqM { get; set; }
         public double CeilingElevationMm { get; set; }
         public CeilingKind CeilingKind { get; set; } = CeilingKind.Unknown;
+        public string? MeasuredSoffitElementId { get; set; }
+        public string? PrimaryCeilingTypeName { get; set; }
+        public bool RequiresCeilingReview { get; set; }
 
         /// <summary>Tile module of the coordinated ceiling grid, e.g. "1200x600"; empty when not tiled.</summary>
         public string TileSize { get; set; } = string.Empty;

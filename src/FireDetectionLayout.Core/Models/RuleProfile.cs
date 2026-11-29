@@ -90,6 +90,11 @@ namespace FireDetectionLayout.Core.Models
 
     public sealed class LayoutOptions
     {
+        public double DefaultCeilingHeightMm { get; set; } = 2700.0;
+        public const string InvalidCeilingHeightMessage =
+            "Enter a finite assumed ceiling height greater than zero, in millimetres above level.";
+
+        public static bool IsValidCeilingHeight(double heightMm) => heightMm > 0 && !double.IsInfinity(heightMm);
         public bool PlaceDetectors { get; set; } = true;
         public bool PlaceSpeakers { get; set; } = false;
 
@@ -188,12 +193,12 @@ namespace FireDetectionLayout.Core.Models
         public List<string> TileKeywords { get; set; } = new List<string>
         {
             "tile", "grid", "acoustic", "1200x600", "1200 x 600", "600x600", "600 x 600",
-            "1200x300", "1200 x 300", "300x300", "300 x 300", "t-bar", "suspended", "mineral"
+            "1200x300", "1200 x 300", "300x300", "300 x 300", "t-bar", "mineral"
         };
 
         public List<string> PlasterboardKeywords { get; set; } = new List<string>
         {
-            "plaster", "gyprock", "flush", "gwb", "gypsum", "set", "villaboard", "fc", "fibre cement"
+            "plaster", "gyprock", "flush", "gwb", "gypsum", "villaboard", "fc", "fibre cement"
         };
 
         public double SlopedCeilingThresholdDegrees { get; set; } = 10.0;

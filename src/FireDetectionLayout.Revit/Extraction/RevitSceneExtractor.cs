@@ -5,6 +5,7 @@ using System.Reflection;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.DB.Mechanical;
+using FireDetectionLayout.Core.Geometry;
 using FireDetectionLayout.Core.Models;
 
 namespace FireDetectionLayout.Revit.Extraction
@@ -38,8 +39,10 @@ namespace FireDetectionLayout.Revit.Extraction
             string viewName,
             IEnumerable<string>? scopeRoomIds = null,
             IReadOnlyDictionary<string, Point2D>? gridOrigins = null,
-            IReadOnlyDictionary<string, DeviceRole>? mappedFamilies = null)
+            IReadOnlyDictionary<string, DeviceRole>? mappedFamilies = null,
+            RuleProfile? profile = null)
         {
+            profile ??= RuleProfile.CreateAs1670Default();
             double levelElevMm = level.Elevation * FtToMm;
             double? nextLevelElevMm = FindNextLevelElevationMm(hostDoc, levelElevMm);
             double ceilingBandAboveMm = nextLevelElevMm.HasValue
@@ -59,11 +62,12 @@ namespace FireDetectionLayout.Revit.Extraction
                     LevelName = level.Name,
                     LevelElementId = RevitIds.GetKey(level.Id),
                     LevelElevationMm = Math.Round(levelElevMm, 1),
+                    DefaultCeilingHeightMm = profile.Layout.DefaultCeilingHeightMm,
                     ExtractedUtc = DateTime.UtcNow
                 }
             };
 
-            ExtractFromDocument(hostDoc, Transform.Identity, "Host", levelElevMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot, mappedFamilies);
+            ExtractFromDocument(hostDoc, Transform.Identity, "Host", levelElevMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot, profile.Ceilings, mappedFamilies);
 
             var links = new FilteredElementCollector(hostDoc)
                 .OfClass(typeof(RevitLinkInstance))
@@ -89,7 +93,7 @@ namespace FireDetectionLayout.Revit.Extraction
                     }
                 }
 
-                ExtractFromDocument(linkDoc, link.GetTotalTransform(), linkName, levelElevMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot);
+                ExtractFromDocument(linkDoc, link.GetTotalTransform(), linkName, levelElevMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot, profile.Ceilings);
             }
 
             if (scopeRoomIds != null)
@@ -160,6 +164,7 @@ namespace FireDetectionLayout.Revit.Extraction
             double ceilingBandAboveMm,
             double soffitBandAboveMm,
             SceneSnapshot snapshot,
+            CeilingClassificationRules rules,
             IReadOnlyDictionary<string, DeviceRole>? mappedFamilies = null)
         {
             const double levelBandBelowMm = 500.0;
@@ -214,6 +219,7 @@ namespace FireDetectionLayout.Revit.Extraction
                     tf, targetLevelElevMm + 1500.0, targetLevelElevMm + levelBandAboveMm)
                 .Cast<Ceiling>();
 
+            var classifier = new CeilingClassifier();
             foreach (var ceiling in ceilings)
             {
                 BoundingBoxXYZ? bb = ceiling.get_BoundingBox(null);
@@ -233,7 +239,7 @@ namespace FireDetectionLayout.Revit.Extraction
                 string typeName = ceilingType?.Name ?? ceiling.Name;
                 string materialName = ExtractPrimaryMaterialName(doc, ceilingType);
 
-                snapshot.Ceilings.Add(new CeilingSurface
+                var surface = new CeilingSurface
                 {
                     ElementId = RevitIds.GetKey(ceiling.Id),
                     SourceModel = sourceName,
@@ -242,9 +248,16 @@ namespace FireDetectionLayout.Revit.Extraction
                     UndersideElevationMm = Math.Round(minZ, 1),
                     TopElevationMm = Math.Round(maxZ, 1),
                     SlopeDegrees = Math.Round(slopeDegrees, 2),
-                    Footprint = footprint,
-                    TileGrid = TryExtractTileGrid(doc, ceiling, ceilingType, tf)
-                });
+                    Footprint = footprint
+                };
+                var finish = classifier.ClassifySurface(surface, rules);
+                if (finish != CeilingKind.Plasterboard && finish != CeilingKind.Sloped)
+                {
+                    surface.TileGrid = TryExtractTileGrid(doc, ceiling, ceilingType, tf);
+                    if (classifier.ClassifySurface(surface, rules) != CeilingKind.SuspendedTile)
+                        surface.TileGrid = null;
+                }
+                snapshot.Ceilings.Add(surface);
             }
 
             // 2B. Overhead slabs and roofs (concrete / structural soffits for shell spaces without ceilings).
@@ -765,12 +778,14 @@ namespace FireDetectionLayout.Revit.Extraction
                 return null;
 
             var grids = pattern.GetFillGrids();
-            if (grids.Count < 2)
+            if (grids.Count != 2)
                 return null;
 
-            double pitchU = Math.Round(grids[0].Offset * FtToMm, 1);
-            double pitchV = Math.Round(grids[1].Offset * FtToMm, 1);
-            if (pitchU < 200.0 || pitchV < 200.0)
+            // Offset is perpendicular to a grid line; U runs along the first family.
+            double pitchU = Math.Round(Math.Abs(grids[1].Offset) * FtToMm, 1);
+            double pitchV = Math.Round(Math.Abs(grids[0].Offset) * FtToMm, 1);
+            if (!CeilingClassifier.IsTileFillPattern(grids.Count, grids[0].Angle, grids[1].Angle,
+                pitchU, pitchV, grids.Any(g => g.GetSegments().Count > 0)))
                 return null;
 
             double angle = grids[0].Angle;
@@ -817,7 +832,7 @@ namespace FireDetectionLayout.Revit.Extraction
 
             double pitchU = MedianSpacing(uOffsets);
             double pitchV = MedianSpacing(vOffsets);
-            if (pitchU < 200.0 || pitchV < 200.0)
+            if (!CeilingClassifier.IsSupportedTileModule(pitchU, pitchV))
                 return null;
 
             uOffsets.Sort();

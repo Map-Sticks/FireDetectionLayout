@@ -43,8 +43,7 @@ namespace FireDetectionLayout.Core.Geometry
         public double OverlapAreaSqMm { get; }
 
         public bool HasTileGrid =>
-            Kind == CeilingKind.SuspendedTile &&
-            Ceiling.TileGrid != null && Ceiling.TileGrid.PitchUMm > 0 && Ceiling.TileGrid.PitchVMm > 0;
+            Kind == CeilingKind.SuspendedTile && CeilingClassifier.IsSupportedTileGrid(Ceiling.TileGrid);
     }
 
     /// <summary>
@@ -53,23 +52,43 @@ namespace FireDetectionLayout.Core.Geometry
     /// </summary>
     public sealed class CeilingClassifier
     {
+        public static bool IsSupportedTileGrid(TileGridSpec? grid) =>
+            grid != null && IsSupportedTileModule(grid.PitchUMm, grid.PitchVMm);
+
+        public static bool IsSupportedTileModule(double pitchU, double pitchV)
+        {
+            double shortSide = Math.Min(pitchU, pitchV), longSide = Math.Max(pitchU, pitchV);
+            bool near(double a, double b) => Math.Abs(a - b) <= 5.0;
+            return (near(shortSide, 300) && (near(longSide, 300) || near(longSide, 1200))) ||
+                   (near(shortSide, 600) && (near(longSide, 600) || near(longSide, 1200)));
+        }
+
+        public static bool IsTileFillPattern(int gridCount, double angleU, double angleV,
+            double pitchU, double pitchV, bool hasDashes) =>
+            gridCount == 2 && !hasDashes && Math.Abs(Math.Cos(angleU - angleV)) <= 0.01 &&
+            IsSupportedTileModule(pitchU, pitchV);
+
         public CeilingKind ClassifySurface(CeilingSurface ceiling, CeilingClassificationRules rules)
         {
             if (Math.Abs(ceiling.SlopeDegrees) >= rules.SlopedCeilingThresholdDegrees)
                 return CeilingKind.Sloped;
 
-            if (ceiling.TileGrid != null && ceiling.TileGrid.PitchUMm > 0 && ceiling.TileGrid.PitchVMm > 0)
-                return CeilingKind.SuspendedTile;
+            foreach (var name in new[] { ceiling.TypeName, ceiling.MaterialName })
+            {
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                bool matches(string k) => !string.IsNullOrWhiteSpace(k) && name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0;
+                // Older profiles included "set" (also matches "setout") and "suspended" (also applies to flush).
+                if (rules.PlasterboardKeywords.Any(k => !string.Equals(k, "set", StringComparison.OrdinalIgnoreCase) && matches(k)))
+                    return CeilingKind.Plasterboard;
+                if (!matches("setout") && !matches("set-out") && !matches("coordination") &&
+                    rules.TileKeywords.Any(k => !string.Equals(k, "suspended", StringComparison.OrdinalIgnoreCase) && matches(k)))
+                    return CeilingKind.SuspendedTile;
+            }
 
-            string text = $"{ceiling.TypeName} {ceiling.MaterialName}".ToLowerInvariant();
-
-            if (rules.TileKeywords.Any(k => !string.IsNullOrWhiteSpace(k) && text.Contains(k.ToLowerInvariant())))
-                return CeilingKind.SuspendedTile;
-
-            if (rules.PlasterboardKeywords.Any(k => !string.IsNullOrWhiteSpace(k) && text.Contains(k.ToLowerInvariant())))
-                return CeilingKind.Plasterboard;
-
-            return CeilingKind.Unknown;
+            // A material hatch alone, especially an old inferred set-out, is not finish evidence.
+            return IsSupportedTileGrid(ceiling.TileGrid) &&
+                   (ceiling.TileGrid!.Source == "RevitGetCeilingGridLines" || ceiling.TileGrid.Source == "UserPicked")
+                ? CeilingKind.SuspendedTile : CeilingKind.Unknown;
         }
 
         public CompartmentCeilingAnalysis AnalyzeCompartment(
@@ -96,7 +115,7 @@ namespace FireDetectionLayout.Core.Geometry
             if (ceilings.Count == 0)
             {
                 analysis.Kind = CeilingKind.ExposedOrNone;
-                ResolveExposedSoffit(compNts, compBounds, soffits, fallbackElevationMm, analysis);
+                ResolveExposedSoffit(compNts, compBounds, soffits, fallbackElevationMm, analysis, rules);
                 return analysis;
             }
 
@@ -162,7 +181,7 @@ namespace FireDetectionLayout.Core.Geometry
                 {
                     bestAnyArea = overlap;
                     analysis.PrimaryCeiling = ceiling;
-                    analysis.DominantElevationMm = ceiling.UndersideElevationMm;
+                    analysis.DominantElevationMm = ceiling.UndersideElevationMm ?? fallbackElevationMm;
                 }
             }
 
@@ -173,19 +192,19 @@ namespace FireDetectionLayout.Core.Geometry
             double totalCovered = tileArea + flushArea + slopedArea;
             analysis.CoverageRatio = Math.Min(1.0, totalCovered / compArea);
             analysis.TileShareRatio = tileArea / compArea;
-            analysis.PlasterboardShareRatio = flushArea / compArea;
+            analysis.PlasterboardShareRatio = plasterArea / compArea;
 
-            if (analysis.CoverageRatio < 0.25)
+            if (slopedArea > 0)
+            {
+                analysis.Kind = CeilingKind.Sloped;
+                analysis.Notes.Add("Sloped ceiling detected; automatic placement withheld.");
+            }
+            else if (analysis.CoverageRatio < 0.25)
             {
                 analysis.Kind = CeilingKind.ExposedOrNone;
                 analysis.PrimaryCeiling = null;
                 analysis.PrimaryTileCeiling = null;
-                ResolveExposedSoffit(compNts, compBounds, soffits, fallbackElevationMm, analysis);
-            }
-            else if (slopedArea > totalCovered * 0.25)
-            {
-                analysis.Kind = CeilingKind.Sloped;
-                analysis.Notes.Add("Sloped ceiling detected; verify AS 1670.1 ridge/slope spacing.");
+                ResolveExposedSoffit(compNts, compBounds, soffits, fallbackElevationMm, analysis, rules);
             }
             else if (analysis.TileShareRatio >= rules.MinMixedFinishShareRatio &&
                      analysis.PlasterboardShareRatio >= rules.MinMixedFinishShareRatio)
@@ -199,15 +218,19 @@ namespace FireDetectionLayout.Core.Geometry
             }
             else
             {
-                analysis.Kind = CeilingKind.Plasterboard;
+                analysis.Kind = plasterArea > unknownArea ? CeilingKind.Plasterboard : CeilingKind.Unknown;
             }
 
             if (unrecognisedType != null &&
                 analysis.Kind != CeilingKind.ExposedOrNone && analysis.Kind != CeilingKind.Sloped)
             {
                 analysis.Notes.Add(
-                    $"Ceiling type '{unrecognisedType}' is not recognised as tile or plasterboard; laid out as a flush ceiling.");
+                    $"Unrecognised ceiling '{unrecognisedType}': assuming flush layout; verify finish and mounting before approval.");
             }
+
+            if (analysis.PrimaryCeiling != null && !analysis.PrimaryCeiling.UndersideElevationMm.HasValue &&
+                analysis.Kind != CeilingKind.Sloped)
+                ResolveExposedSoffit(compNts, compBounds, soffits, fallbackElevationMm, analysis, rules);
 
             return analysis;
         }
@@ -217,7 +240,8 @@ namespace FireDetectionLayout.Core.Geometry
             BoundingBox2D compBounds,
             IReadOnlyList<CeilingSurface>? soffits,
             double fallbackElevationMm,
-            CompartmentCeilingAnalysis analysis)
+            CompartmentCeilingAnalysis analysis,
+            CeilingClassificationRules rules)
         {
             CeilingSurface? bestSoffit = null;
             double bestOverlap = 0.0;
@@ -227,7 +251,7 @@ namespace FireDetectionLayout.Core.Geometry
             {
                 foreach (var soffit in soffits)
                 {
-                    if (soffit.Footprint.OuterRing.Count < 3 ||
+                    if (!soffit.UndersideElevationMm.HasValue || soffit.Footprint.OuterRing.Count < 3 ||
                         !compBounds.Intersects(soffit.Footprint.GetBounds(), 10.0))
                         continue;
 
@@ -258,10 +282,11 @@ namespace FireDetectionLayout.Core.Geometry
 
                     // Prefer the lowest overhead soffit (e.g. floor slab directly above); break ties by overlap area.
                     const double elevTieToleranceMm = 50.0;
-                    if (soffit.UndersideElevationMm < lowestElevMm - elevTieToleranceMm ||
-                        (Math.Abs(soffit.UndersideElevationMm - lowestElevMm) <= elevTieToleranceMm && overlap > bestOverlap))
+                    double elevation = soffit.UndersideElevationMm.Value;
+                    if (elevation < lowestElevMm - elevTieToleranceMm ||
+                        (Math.Abs(elevation - lowestElevMm) <= elevTieToleranceMm && overlap > bestOverlap))
                     {
-                        lowestElevMm = soffit.UndersideElevationMm;
+                        lowestElevMm = elevation;
                         bestOverlap = overlap;
                         bestSoffit = soffit;
                     }
@@ -271,18 +296,26 @@ namespace FireDetectionLayout.Core.Geometry
             if (bestSoffit != null)
             {
                 analysis.PrimarySoffit = bestSoffit;
-                analysis.DominantElevationMm = bestSoffit.UndersideElevationMm;
+                analysis.DominantElevationMm = lowestElevMm;
+                if (Math.Abs(bestSoffit.SlopeDegrees) >= rules.SlopedCeilingThresholdDegrees)
+                {
+                    analysis.Kind = CeilingKind.Sloped;
+                    analysis.Notes.Add("Sloped overhead soffit detected; automatic placement withheld.");
+                    return;
+                }
                 string soffitLabel = string.IsNullOrWhiteSpace(bestSoffit.TypeName)
                     ? "overhead soffit"
                     : $"overhead soffit '{bestSoffit.TypeName}'";
-                analysis.Notes.Add(
-                    $"No ceiling detected; using {soffitLabel} at {bestSoffit.UndersideElevationMm:F0} mm. Confirm exposed soffit mounting.");
+                analysis.Notes.Add(analysis.PrimaryCeiling == null
+                    ? $"No ceiling detected; assuming flush layout at {soffitLabel} ({lowestElevMm:F0} mm). Confirm exposed soffit mounting."
+                    : $"Ceiling underside height unavailable; using {soffitLabel} ({lowestElevMm:F0} mm). Confirm mounting height.");
             }
             else
             {
                 analysis.DominantElevationMm = fallbackElevationMm;
-                analysis.Notes.Add(
-                    $"No ceiling or overhead soffit detected; using fallback elevation ({fallbackElevationMm:F0} mm). Confirm soffit height and mounting.");
+                analysis.Notes.Add(analysis.PrimaryCeiling == null
+                    ? $"No ceiling or overhead soffit detected; assuming flush layout at fallback elevation ({fallbackElevationMm:F0} mm). Confirm height and mounting."
+                    : $"Ceiling and soffit heights unavailable; assuming elevation {fallbackElevationMm:F0} mm. Confirm mounting height.");
             }
         }
 

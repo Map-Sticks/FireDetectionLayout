@@ -227,7 +227,8 @@ namespace FireDetectionLayout.Tests
             var comp = Assert.Single(plan.Compartments);
             Assert.Equal(CeilingKind.ExposedOrNone, comp.CeilingKind);
             Assert.Equal(CompartmentStatus.Amber, comp.Status);
-            Assert.True(comp.IsApprovedForPlacement);
+            Assert.False(comp.IsApprovedForPlacement);
+            Assert.Equal("S-200", comp.MeasuredSoffitElementId);
             Assert.Equal(3800.0, comp.CeilingElevationMm, 1);
             Assert.True(comp.ProposedDetectorCount >= 1);
             Assert.Contains(comp.Notes, note => note.Contains("200mm Concrete Slab"));
@@ -260,10 +261,84 @@ namespace FireDetectionLayout.Tests
             var comp = Assert.Single(plan.Compartments);
             Assert.Equal(CeilingKind.ExposedOrNone, comp.CeilingKind);
             Assert.Equal(CompartmentStatus.Amber, comp.Status);
-            Assert.True(comp.IsApprovedForPlacement);
+            Assert.False(comp.IsApprovedForPlacement);
+            Assert.Null(comp.MeasuredSoffitElementId);
             Assert.Equal(3600.0, comp.CeilingElevationMm, 1);
             Assert.Single(plan.Devices);
             Assert.Equal(3600.0, plan.Devices[0].ElevationMm, 1);
+        }
+
+        [Fact]
+        public void Solve_UnknownFinishUsesMeasuredHeightAndFlushLayoutButRequiresExplicitApproval()
+        {
+            var snapshot = BuildRectangularRoomSnapshot(5000, 4000, "Unspecified lining",
+                new TileGridSpec { PitchUMm = 300, PitchVMm = 300, Source = "FillPatternFallback" });
+            snapshot.Ceilings[0].UndersideElevationMm = 2875;
+            var session = new LayoutSession(snapshot);
+            var comp = Assert.Single(session.Plan.Compartments);
+            var device = Assert.Single(session.Plan.Devices);
+            Assert.Equal(CeilingKind.Unknown, comp.CeilingKind);
+            Assert.Equal(CeilingKind.Unknown, device.HostCeilingKind);
+            Assert.Equal(2875, device.ElevationMm);
+            Assert.Equal(2500, device.Location.X);
+            Assert.Equal(2000, device.Location.Y);
+            Assert.False(device.WasSnappedToTile);
+            Assert.True(comp.RequiresCeilingReview);
+            Assert.False(comp.IsApprovedForPlacement);
+            session.SetDeviceExcluded(device.DeviceId, true);
+            session.SetDeviceExcluded(device.DeviceId, false);
+            Assert.False(comp.IsApprovedForPlacement);
+            session.SetCompartmentApproved(comp.CompartmentId, true);
+            Assert.True(comp.IsApprovedForPlacement);
+        }
+
+        [Theory]
+        [InlineData(2700, false)]
+        [InlineData(3150, true)]
+        public void Solve_FallbackHeightIsAboveThisLevelAndNeverBorrowedFromAnotherRoom(double assumed, bool unknownSurface)
+        {
+            var area = RectanglePolygon(0, 0, 5000, 4000);
+            var snapshot = new SceneSnapshot { Metadata = new SnapshotMetadata { LevelElevationMm = 10000 } };
+            snapshot.Rooms.Add(new RoomMetadata { ElementId = "R1", UnboundedHeightMm = 4500, Footprint = area, LocationPoint = new Point2D(2500, 2000) });
+            if (unknownSurface)
+                snapshot.Ceilings.Add(new CeilingSurface { ElementId = "C1", Footprint = area });
+            snapshot.Ceilings.Add(new CeilingSurface
+            {
+                ElementId = "Elsewhere", TypeName = "Gypsum", UndersideElevationMm = 15100,
+                Footprint = RectanglePolygon(20000, 0, 25000, 4000)
+            });
+            var profile = RuleProfile.CreateAs1670Default();
+            profile.Layout.DefaultCeilingHeightMm = assumed;
+            var plan = new FireLayoutEngine().Solve(snapshot, profile);
+            var comp = Assert.Single(plan.Compartments, c => c.RoomElementIds.Contains("R1"));
+            Assert.Equal(10000 + assumed, comp.CeilingElevationMm);
+            Assert.False(comp.IsApprovedForPlacement);
+            Assert.Equal(10000 + assumed, Assert.Single(plan.Devices, d => d.CompartmentId == comp.CompartmentId).ElevationMm);
+        }
+
+        [Fact]
+        public void Solve_RejectsInvalidAssumedHeightInsteadOfReplacingIt()
+        {
+            foreach (var invalid in new[] { -1200, 0, double.NaN, double.PositiveInfinity })
+            {
+                var profile = RuleProfile.CreateAs1670Default();
+                profile.Layout.DefaultCeilingHeightMm = invalid;
+                var error = Assert.Throws<System.ArgumentOutOfRangeException>(() => new LayoutSession(new SceneSnapshot(), profile));
+                Assert.Contains("millimetres above level", error.Message);
+            }
+        }
+
+        [Fact]
+        public void Solve_SlopedCeilingIsNeverTreatedAsAssumedFlush()
+        {
+            var snapshot = BuildRectangularRoomSnapshot(5000, 4000, "Suspended flush set", null);
+            snapshot.Ceilings[0].SlopeDegrees = 15;
+            var plan = new FireLayoutEngine().Solve(snapshot);
+            var comp = Assert.Single(plan.Compartments);
+            Assert.Equal(CeilingKind.Sloped, comp.CeilingKind);
+            Assert.Equal(CompartmentStatus.Red, comp.Status);
+            Assert.Empty(plan.Devices);
+            Assert.False(comp.IsApprovedForPlacement);
         }
 
         [Fact]
@@ -505,7 +580,7 @@ namespace FireDetectionLayout.Tests
             var office = Assert.Single(plan.Compartments, c => c.DisplayName == "401 Office Unit");
             Assert.Equal("Room", office.SourceKind);
             Assert.Equal(CeilingKind.ExposedOrNone, office.CeilingKind);
-            Assert.True(office.IsApprovedForPlacement);
+            Assert.False(office.IsApprovedForPlacement);
             Assert.True(office.ProposedDetectorCount >= 2);
             Assert.Equal(13500, office.CeilingElevationMm);
         }
@@ -518,7 +593,7 @@ namespace FireDetectionLayout.Tests
                 Metadata = new SnapshotMetadata { LevelName = "L4", LevelElevationMm = 0 }
             };
 
-            // MEP Space with no walls and no ceiling/soffit -> uses UnboundedHeightMm fallback
+            // Unbounded space height is not a measured ceiling height.
             snapshot.Spaces.Add(new RoomMetadata
             {
                 ElementId = "SP-101",
@@ -547,7 +622,7 @@ namespace FireDetectionLayout.Tests
             Assert.Equal(2, plan.Compartments.Count);
             var spaceComp = Assert.Single(plan.Compartments, c => c.SourceKind == "Space");
             Assert.Equal("101 Open Shell", spaceComp.DisplayName);
-            Assert.Equal(3200, spaceComp.CeilingElevationMm);
+            Assert.Equal(2700, spaceComp.CeilingElevationMm);
             Assert.Equal(1, spaceComp.ProposedDetectorCount);
 
             var ceilComp = Assert.Single(plan.Compartments, c => c.SourceKind == "Ceiling");

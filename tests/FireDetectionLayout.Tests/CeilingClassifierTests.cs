@@ -7,6 +7,36 @@ namespace FireDetectionLayout.Tests
 {
     public class CeilingClassifierTests
     {
+        [Theory]
+        [InlineData("CLFS-013_CEILING flush set, suspended, moisture resistant", 1200, 1200, CeilingKind.Plasterboard)]
+        [InlineData("CLFS-013_CEILING flush set, suspended, moisture resistant", 300, 300, CeilingKind.Plasterboard)]
+        [InlineData("CLTI-002_CEILING acoustic, drop-in tiles, 600 x 1200", 600, 1200, CeilingKind.SuspendedTile)]
+        [InlineData("Drop-in tile", 300, 300, CeilingKind.SuspendedTile)]
+        [InlineData("Suspended lining", 100, 100, CeilingKind.Unknown)]
+        [InlineData("Generic", 300, 300, CeilingKind.Unknown)]
+        public void LegacyPatternCannotOverrideFinish(string name, double pitchU, double pitchV, CeilingKind expected)
+        {
+            var surface = new CeilingSurface
+            {
+                TypeName = name,
+                TileGrid = new TileGridSpec { PitchUMm = pitchU, PitchVMm = pitchV, Source = "FillPatternFallback" }
+            };
+            Assert.Equal(expected, new CeilingClassifier().ClassifySurface(surface, new CeilingClassificationRules()));
+        }
+
+        [Theory]
+        [InlineData(2, 90, 600, 1200, false, true)]
+        [InlineData(2, 90, 300, 300, false, true)]
+        [InlineData(38, 90, 600, 1200, false, false)]
+        [InlineData(2, 45, 600, 1200, false, false)]
+        [InlineData(2, 90, 100, 100, false, false)]
+        [InlineData(2, 90, 600, 1200, true, false)]
+        public void OnlySimpleOrthogonalTileModulesAreUsableFillGrids(int count, double angle, double u, double v,
+            bool dashed, bool expected)
+        {
+            Assert.Equal(expected, CeilingClassifier.IsTileFillPattern(count, 0, angle * System.Math.PI / 180, u, v, dashed));
+        }
+
         [Fact]
         public void AnalyzeCompartment_DetectsMixedFinishTileAndPlasterboard()
         {

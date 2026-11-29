@@ -157,8 +157,8 @@ namespace FireDetectionLayout.Core.Geometry
                 foreach (var ceiling in ceilings)
                 {
                     var footprint = TryToValidNtsPolygon(ceiling.Footprint);
-                    if (footprint != null)
-                        _ceilings.Add((footprint, ceiling.UndersideElevationMm));
+                    if (footprint != null && ceiling.UndersideElevationMm.HasValue)
+                        _ceilings.Add((footprint, ceiling.UndersideElevationMm.Value));
                 }
             }
 

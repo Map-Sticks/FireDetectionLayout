@@ -66,7 +66,7 @@ internal static class Program
 
         string outPath = Option(args, "--out") ?? Path.ChangeExtension(snapshotPath, ".plan.json");
         SnapshotSerializer.SaveToFile(session.Plan, outPath);
-        WriteSvg(args, snapshot, session.Plan);
+        WriteSvg(args, session);
         Report(session.Plan);
         Console.WriteLine($"Plan written to {outPath}");
         return 0;
@@ -92,7 +92,7 @@ internal static class Program
             Console.WriteLine($"Verified plan written to {outPath}");
         }
 
-        WriteSvg(args, snapshot, session.Plan);
+        WriteSvg(args, session);
         Report(session.Plan);
         return session.Plan.Summary.RedCount > 0 ? 2 : 0;
     }
@@ -123,13 +123,13 @@ internal static class Program
         return profile;
     }
 
-    private static void WriteSvg(string[] args, SceneSnapshot snapshot, PlacementPlan plan)
+    private static void WriteSvg(string[] args, LayoutSession session)
     {
         string? svgPath = Option(args, "--svg");
         if (svgPath == null)
             return;
 
-        File.WriteAllText(svgPath, PlanSvgRenderer.Render(snapshot, plan));
+        File.WriteAllText(svgPath, PlanSvgRenderer.Render(session.Snapshot, session.Plan, session.Profile.Ceilings));
         Console.WriteLine($"Drawing written to {svgPath}");
     }
 

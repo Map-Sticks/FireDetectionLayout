@@ -78,7 +78,7 @@ namespace FireDetectionLayout.Core.Models
         public string SourceModel { get; set; } = "Host";
         public string TypeName { get; set; } = string.Empty;
         public string MaterialName { get; set; } = string.Empty;
-        public double UndersideElevationMm { get; set; }
+        public double? UndersideElevationMm { get; set; }
         public double TopElevationMm { get; set; }
         public double SlopeDegrees { get; set; }
         public Polygon2D Footprint { get; set; } = new Polygon2D();

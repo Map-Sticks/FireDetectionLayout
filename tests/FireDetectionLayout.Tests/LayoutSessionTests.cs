@@ -20,6 +20,35 @@ namespace FireDetectionLayout.Tests
         private static string Describe(SmokeCompartment compartment) =>
             $"{compartment.Status}: {string.Join("; ", compartment.Notes)}";
 
+        [Fact]
+        public void ExcludedSpace_StaysVisibleButOutOfPlacementAfterRegenerationAndReanalysis()
+        {
+            var snapshot = new SnapshotBuilder().AddRoom("101", "Office", 0, 0, 5000, 4000, wallThicknessMm: 200).Snapshot;
+            var session = new LayoutSession(snapshot);
+            var id = Assert.Single(session.Plan.Compartments).CompartmentId;
+            session.SetCompartmentsApproved(new[] { id }, false);
+            session.RegenerateAll();
+            Assert.False(session.GetCompartment(id)!.IsApprovedForPlacement);
+            var refreshed = new LayoutSession(snapshot, previous: session);
+            var device = Assert.Single(refreshed.Plan.Devices);
+            Assert.Equal(0, refreshed.Plan.Summary.TotalSmokeDetectors);
+            Assert.True(refreshed.SetCompartmentApproved(device.CompartmentId, true));
+            Assert.Equal(1, refreshed.Plan.Summary.TotalSmokeDetectors);
+        }
+
+        [Fact]
+        public void PreviewMeasurement_UsesNearestWallFaceNotItsCentreline()
+        {
+            var snapshot = new SnapshotBuilder().AddRoom("101", "Office", 0, 0, 5000, 4000, wallThicknessMm: 200).Snapshot;
+            var session = new LayoutSession(snapshot);
+            var device = Assert.Single(session.Plan.Devices);
+            session.MoveDevice(device.DeviceId, new Point2D(560, 2100), snap: false);
+            var edge = session.NearestSpaceEdge(device);
+            Assert.Equal(0, edge.X, 1);
+            Assert.Equal(2100, edge.Y, 1);
+            Assert.Equal(560, device.Location.DistanceTo(edge), 1);
+        }
+
         [Theory]
         [InlineData(1200, 600, true)]   // two devices share one tile, each centred in its own half
         [InlineData(1200, 300, true)]   // two devices share one plank
