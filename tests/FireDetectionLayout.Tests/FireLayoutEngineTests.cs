@@ -410,6 +410,44 @@ namespace FireDetectionLayout.Tests
             Assert.Single(plan.Devices);
         }
 
+        [Theory]
+        [InlineData(1800, 1200, 600, 9000)]
+        [InlineData(1800, 1200, 1000, 6000)]
+        [InlineData(1800, 1200, 1000, 11000)]
+        [InlineData(2400, 1200, 1500, 9000)]
+        [InlineData(2400, 2000, 1500, 6000)]
+        public void Solve_CorridorWithShallowEquipmentBayNeedsNoExtraDetector(
+            double corridorWidth, double bayWidth, double bayDepth, double bayX)
+        {
+            var corridor = CorridorWithBay(corridorWidth, bayWidth, bayDepth, bayX);
+            var plan = new FireLayoutEngine().Solve(BuildSnapshot(corridor, "Plasterboard"));
+
+            var comp = Assert.Single(plan.Compartments);
+            Assert.Equal(CompartmentStatus.Green, comp.Status);
+            Assert.Equal(3, plan.Devices.Count);
+            Assert.All(plan.Devices, d => Assert.True(d.Location.Y < corridorWidth));
+        }
+
+        [Fact]
+        public void Solve_CorridorWithDeepSideRoomStillCoversItSeparately()
+        {
+            var corridor = CorridorWithBay(1800, 2000, 4000, 9000);
+            var plan = new FireLayoutEngine().Solve(BuildSnapshot(corridor, "Plasterboard"));
+
+            Assert.Contains(plan.Devices, d => d.Location.Y > 1800);
+        }
+
+        private static Polygon2D CorridorWithBay(double width, double bayWidth, double bayDepth, double bayX) =>
+            new Polygon2D
+            {
+                OuterRing = new List<Point2D>
+                {
+                    new Point2D(0, 0), new Point2D(24000, 0), new Point2D(24000, width),
+                    new Point2D(bayX + bayWidth, width), new Point2D(bayX + bayWidth, width + bayDepth),
+                    new Point2D(bayX, width + bayDepth), new Point2D(bayX, width), new Point2D(0, width)
+                }
+            };
+
         [Fact]
         public void Solve_RecoversRoomWhenWallCenterlineLoopIsOpenAndSubtractsEnclosedSubRooms()
         {

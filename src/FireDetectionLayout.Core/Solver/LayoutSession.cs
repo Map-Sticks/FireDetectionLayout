@@ -414,7 +414,7 @@ namespace FireDetectionLayout.Core.Solver
                 if (scope.Count > 0 && !compartment.RoomElementIds.Any(scope.Contains))
                     continue;
 
-                var ctx = new CompartmentContext(compartment, entry.Geometry)
+                var ctx = new CompartmentContext(compartment, entry.Geometry, Profile.Layout.MaxOpenRecessDepthMm)
                 {
                     SourceRoom = entry.SourceRoom,
                     DiscoveryNote = entry.DiscoveryNote

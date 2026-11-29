@@ -862,7 +862,19 @@ namespace FireDetectionLayout.Core.Solver
             }
 
             var localMid = frame.ToWorld((localMinU + localMaxU) * 0.5, (localMinV + localMaxV) * 0.5);
-            if (ctx.Covers(localMid) && ctx.BoundaryDistance(localMid) >= governing.HardMinWallClearanceMm)
+            bool midInside = ctx.Covers(localMid);
+            double midClearance = midInside ? ctx.BoundaryDistance(localMid) : 0.0;
+            if (midInside && midClearance >= governing.MinWallClearanceMm - 0.01)
+                return localMid;
+
+            // A side recess (equipment bay, alcove) widens the cell's extent and pulls its centre
+            // towards a wall; centre on the actual cross-section of the space instead.
+            var section = CentreOnSection(
+                ctx, frame.U(rawPoint), frame.V(rawPoint), cellMinU, cellMaxU, cellMinV, cellMaxV, governing);
+            if (section != null)
+                return section;
+
+            if (midInside && midClearance >= governing.HardMinWallClearanceMm)
                 return localMid;
 
             if (RawIsUsable())
@@ -873,6 +885,78 @@ namespace FireDetectionLayout.Core.Solver
             return ctx.Covers(interiorPoint) && ctx.BoundaryDistance(interiorPoint) >= governing.HardMinWallClearanceMm
                 ? interiorPoint
                 : null;
+        }
+
+        /// <summary>
+        /// Centres a grid node on the space's cross-section: across V (sampled at the node and across
+        /// the cell, in case the node sits in the mouth of a recess), then across U at that V. Each is
+        /// limited to the grid cell and to the stretch of the space nearest the node. Returns the
+        /// first candidate that meets the required wall offset.
+        /// </summary>
+        private static Point2D? CentreOnSection(
+            CompartmentContext ctx, double u, double v,
+            double cellMinU, double cellMaxU, double cellMinV, double cellMaxV, DeviceSpacing governing)
+        {
+            var frame = ctx.Frame;
+            double spanU = cellMaxU - cellMinU;
+            foreach (double sampleU in new[] { u, cellMinU + spanU * 0.5, cellMinU + spanU * 0.25, cellMinU + spanU * 0.75 })
+            {
+                double? centreV = SectionMid(
+                    ctx, frame.ToWorld(sampleU, cellMinV), frame.ToWorld(sampleU, cellMaxV), v, frame.AxisV);
+                if (centreV == null)
+                    continue;
+
+                double? centreU = SectionMid(
+                    ctx, frame.ToWorld(cellMinU, centreV.Value), frame.ToWorld(cellMaxU, centreV.Value), u, frame.AxisU);
+                if (centreU == null)
+                    continue;
+
+                var candidate = frame.ToWorld(centreU.Value, centreV.Value);
+                if (ctx.Covers(candidate) && ctx.BoundaryDistance(candidate) >= governing.MinWallClearanceMm - 0.01)
+                    return candidate;
+            }
+
+            return null;
+        }
+
+        /// <summary>Midpoint (as a frame coordinate) of the piece of the line inside the space nearest to <paramref name="preferred"/>.</summary>
+        private static double? SectionMid(
+            CompartmentContext ctx, Point2D start, Point2D end, double preferred, Point2D axis)
+        {
+            NetTopologySuite.Geometries.Geometry pieces;
+            try
+            {
+                var line = ctx.Geometry.Factory.CreateLineString(new[]
+                {
+                    new Coordinate(start.X, start.Y),
+                    new Coordinate(end.X, end.Y)
+                });
+                pieces = OverlayNGRobust.Overlay(line, ctx.Geometry, SpatialFunction.Intersection);
+            }
+            catch (TopologyException)
+            {
+                return null;
+            }
+
+            double? best = null;
+            double bestGap = double.PositiveInfinity;
+            for (int i = 0; i < pieces.NumGeometries; i++)
+            {
+                if (!(pieces.GetGeometryN(i) is LineString piece) || piece.Length < 1.0)
+                    continue;
+
+                double a = piece.StartPoint.X * axis.X + piece.StartPoint.Y * axis.Y;
+                double b = piece.EndPoint.X * axis.X + piece.EndPoint.Y * axis.Y;
+                double lo = Math.Min(a, b), hi = Math.Max(a, b);
+                double gap = preferred < lo ? lo - preferred : preferred > hi ? preferred - hi : 0.0;
+                if (gap < bestGap)
+                {
+                    bestGap = gap;
+                    best = (lo + hi) * 0.5;
+                }
+            }
+
+            return best;
         }
 
         /// <summary>
@@ -1190,7 +1274,7 @@ namespace FireDetectionLayout.Core.Solver
                 CeilingKind = parent.Compartment.CeilingKind,
                 CeilingElevationMm = parent.Compartment.CeilingElevationMm
             };
-            var context = new CompartmentContext(compartment, bay)
+            var context = new CompartmentContext(compartment, bay, parent.OpenRecessDepthMm)
             {
                 Ceiling = parent.Ceiling,
                 Frame = RoomFrame.FromAxis(compartment.Boundary, parent.Frame.AxisU),

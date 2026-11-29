@@ -93,7 +93,7 @@ namespace FireDetectionLayout.Core.Solver
     {
         private static readonly GeometryFactory Factory = new GeometryFactory();
 
-        public CompartmentContext(SmokeCompartment compartment, Polygon geometry)
+        public CompartmentContext(SmokeCompartment compartment, Polygon geometry, double openRecessDepthMm = 0.0)
         {
             Compartment = compartment;
             Geometry = geometry;
@@ -104,6 +104,11 @@ namespace FireDetectionLayout.Core.Solver
             VisibilityBoundary = Visibility.Boundary;
             IsConvex = geometry.NumInteriorRings == 0 &&
                        Math.Abs(geometry.ConvexHull().Area - geometry.Area) <= geometry.Area * 1e-6;
+            OpenRecessDepthMm = openRecessDepthMm;
+            SightLines = IsConvex ? Visibility : FillShallowRecesses(Visibility, openRecessDepthMm);
+            PreparedSightLines = ReferenceEquals(SightLines, Visibility)
+                ? PreparedVisibility
+                : PreparedGeometryFactory.Prepare(SightLines);
         }
 
         public SmokeCompartment Compartment { get; }
@@ -115,6 +120,14 @@ namespace FireDetectionLayout.Core.Solver
         public Polygon Visibility { get; }
         public IPreparedGeometry PreparedVisibility { get; }
         public NtsGeometry VisibilityBoundary { get; }
+
+        /// <summary>
+        /// <see cref="Visibility"/> with shallow recesses of the outline filled in, so their side walls
+        /// do not block line of sight. Used only for sight-line tests.
+        /// </summary>
+        public Polygon SightLines { get; }
+        public IPreparedGeometry PreparedSightLines { get; }
+        public double OpenRecessDepthMm { get; }
 
         /// <summary>Convex spaces need no line-of-sight tests.</summary>
         public bool IsConvex { get; }
@@ -173,7 +186,7 @@ namespace FireDetectionLayout.Core.Solver
         public double BoundaryDistance(Point2D point) => Boundary.Distance(ToPoint(point));
 
         public bool IsVisible(Point2D from, Point2D to) =>
-            IsConvex || VisibilityGeometry.IsVisible(PreparedVisibility, from, to);
+            IsConvex || VisibilityGeometry.IsVisible(PreparedSightLines, from, to);
 
         public static Point ToPoint(Point2D point) => Factory.CreatePoint(new Coordinate(point.X, point.Y));
 
@@ -199,6 +212,54 @@ namespace FireDetectionLayout.Core.Solver
                 return compartment;
 
             return factory.CreatePolygon((LinearRing)compartment.ExteriorRing, blockingHoles.ToArray());
+        }
+
+        /// <summary>
+        /// Fills each concave pocket of the outline (the gaps between the outline and its convex hull)
+        /// that lies within <paramref name="maxDepthMm"/> of the hull, e.g. the corridor wall either
+        /// side of a shallow equipment bay. Deep pockets, such as the inside corner of an L-shaped
+        /// room or a long partition nib, are kept and still block sight lines.
+        /// </summary>
+        private static Polygon FillShallowRecesses(Polygon visibility, double maxDepthMm)
+        {
+            if (maxDepthMm <= 0.0)
+                return visibility;
+
+            try
+            {
+                var factory = visibility.Factory;
+                var shell = factory.CreatePolygon((LinearRing)visibility.ExteriorRing);
+                var hull = shell.ConvexHull();
+                var hullBoundary = hull.Boundary;
+                var pockets = NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Overlay(
+                    hull, shell, NetTopologySuite.Operation.Overlay.SpatialFunction.Difference);
+
+                var shallow = new List<NtsGeometry>();
+                for (int i = 0; i < pockets.NumGeometries; i++)
+                {
+                    if (!(pockets.GetGeometryN(i) is Polygon pocket) || pocket.IsEmpty)
+                        continue;
+
+                    // Distance to the hull edge is linear across the pocket, so its deepest point is a vertex.
+                    double depth = 0.0;
+                    foreach (var coordinate in pocket.ExteriorRing.Coordinates)
+                        depth = Math.Max(depth, hullBoundary.Distance(Factory.CreatePoint(coordinate)));
+                    if (depth <= maxDepthMm + 1.0)
+                        shallow.Add(pocket);
+                }
+
+                if (shallow.Count == 0)
+                    return visibility;
+
+                shallow.Add(visibility);
+                var merged = NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Union(
+                    factory.BuildGeometry(shallow));
+                return merged is Polygon polygon && polygon.IsValid ? polygon : visibility;
+            }
+            catch (TopologyException)
+            {
+                return visibility;
+            }
         }
     }
 }

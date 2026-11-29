@@ -104,6 +104,14 @@ namespace FireDetectionLayout.Core.Models
 
         /// <summary>Prefer uncut tiles over cut perimeter tiles when coordinating with a tile grid.</summary>
         public bool PreferFullTiles { get; set; } = true;
+
+        /// <summary>
+        /// Recesses (equipment bays, alcoves, wall jogs) no deeper than this are treated as part of the
+        /// surrounding space: their side walls do not block a device's line of sight, so they are covered
+        /// by in-range devices in the main space instead of demanding their own (mm, 0 = off).
+        /// Wall distance limits still apply to every part of the recess.
+        /// </summary>
+        public double MaxOpenRecessDepthMm { get; set; } = 1500.0;
     }
 
     public sealed class As1670_1Rules
