@@ -503,7 +503,7 @@ namespace FireDetectionLayout.Preview
             var classifier = new CeilingClassifier();
             foreach (var ceiling in level.Snapshot.Ceilings)
             {
-                if (ceiling.Footprint.OuterRing.Count < 3)
+                if (!CeilingClassifier.HasReadableFootprint(ceiling))
                     continue;
 
                 var kind = classifier.ClassifySurface(ceiling, level.Session.Profile.Ceilings);

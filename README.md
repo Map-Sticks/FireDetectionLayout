@@ -4,6 +4,8 @@ Revit add-in that lays out **fire detectors and EWIS / occupant-warning speakers
 
 It reads the walls and ceilings (host and linked models), works out the closed and open-plan spaces, lays devices out on a **regular grid** coordinated with the ceiling tiles, shows the result in a **separate preview window** where it can be adjusted, and only then places the families in Revit.
 
+The wall preview is a level diagram, not a copy of the active view's graphics. Host and linked walls that start at the next storey are excluded; walls spanning the selected storey are retained. Re-analyse in Revit to refresh an older snapshot that includes upstairs walls.
+
 Built with **Nice3point.Revit.Sdk** (`Revit 2023-2027`) on an **Extract -> Solve -> Review -> Commit** architecture.
 
 ## What it does
@@ -38,6 +40,8 @@ Right-click a proposed device and choose **Swap for** smoke, heat or speaker. Th
 **Measure** takes two clicks and reports horizontal distance in millimetres. Click a device to use its centre, or right-click it and choose **Measure to nearest space edge**. The latter uses the analysed boundary, including holes: for wall-bounded spaces this is the wall face; a room separation or ceiling-derived boundary is not necessarily a physical wall. Turn Measure off to resume editing.
 
 **Read the ceilings:** blue is suspended tile; grid lines indicate the extracted module and appear when zoomed in. Cream is flush, lilac is unknown, and grey indicates sloped ceilings or an exposed soffit. A coordination hatch on a flush finish is not a tile joint. Turn off **Revit view** to hide patterns baked into the captured view. Read the selected space's notes for assumptions; unknown finishes use a flush layout, and where height cannot be established the configurable fallback starts at 2700 mm above the level.
+
+An unreadable ceiling outline does not suppress proposals in a room with a valid boundary: the preview shows the basic room grid, without tile snapping, and identifies the ceiling as unknown. The *Place* tick is separate from preview generation.
 
 Status colours: green meets the rules, amber needs a look (exposed soffit, tile grid origin not confirmed, device closer to a wall than required), red does not meet the rules and is held back unless you tick *Place*.
 

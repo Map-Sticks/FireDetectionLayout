@@ -20,8 +20,7 @@ namespace FireDetectionLayout.Core.Geometry
         public double TileShareRatio { get; set; }
         public double PlasterboardShareRatio { get; set; }
 
-        /// <summary>True when the ceiling could not be analysed because of invalid or unrecoverable geometry.</summary>
-        public bool HasGeometryError { get; set; }
+        public bool HasInvalidRoomBoundary { get; set; }
 
         /// <summary>Every ceiling that overlaps the compartment, largest overlap first.</summary>
         public List<CeilingOverlap> OverlappingCeilings { get; } = new List<CeilingOverlap>();
@@ -103,9 +102,14 @@ namespace FireDetectionLayout.Core.Geometry
                 DominantElevationMm = fallbackElevationMm
             };
 
-            var compNts = CreateValidatedPolygon(compartmentPolygon, "compartment boundary", analysis);
+            var compNts = ValidatedFootprint(compartmentPolygon, out var boundaryError);
             if (compNts == null)
+            {
+                analysis.Kind = CeilingKind.Unknown;
+                analysis.HasInvalidRoomBoundary = true;
+                analysis.Notes.Add($"Invalid compartment boundary: {boundaryError}. Layout withheld.");
                 return analysis;
+            }
 
             double compArea = compNts.Area;
             if (compArea <= 1.0)
@@ -122,6 +126,7 @@ namespace FireDetectionLayout.Core.Geometry
             double tileArea = 0, plasterArea = 0, slopedArea = 0, unknownArea = 0;
             double bestTileArea = 0, bestAnyArea = 0;
             string? unrecognisedType = null;
+            bool unreadableCeiling = false;
 
             foreach (var ceiling in ceilings)
             {
@@ -129,9 +134,13 @@ namespace FireDetectionLayout.Core.Geometry
                     continue;
 
                 string ceilingLabel = $"ceiling '{ceiling.SourceModel}:{ceiling.ElementId}'";
-                var ceilNts = CreateValidatedPolygon(ceiling.Footprint, ceilingLabel, analysis);
+                var ceilNts = ValidatedFootprint(ceiling.Footprint, out var ceilingError);
                 if (ceilNts == null)
-                    return analysis;
+                {
+                    unreadableCeiling = true;
+                    analysis.Notes.Add($"Invalid {ceilingLabel}: {ceilingError}. Its footprint was not used.");
+                    continue;
+                }
 
                 double overlap;
                 try
@@ -141,11 +150,9 @@ namespace FireDetectionLayout.Core.Geometry
                 }
                 catch (TopologyException error)
                 {
-                    analysis.Kind = CeilingKind.Unknown;
-                    analysis.HasGeometryError = true;
-                    analysis.Notes.Add(
-                        $"Overlap failed for {ceilingLabel}: {error.Message}. Automatic placement withheld.");
-                    return analysis;
+                    unreadableCeiling = true;
+                    analysis.Notes.Add($"Overlap failed for {ceilingLabel}: {error.Message}. Its footprint was not used.");
+                    continue;
                 }
 
                 if (overlap < 10_000.0) // < 0.01 m^2
@@ -201,7 +208,7 @@ namespace FireDetectionLayout.Core.Geometry
             }
             else if (analysis.CoverageRatio < 0.25)
             {
-                analysis.Kind = CeilingKind.ExposedOrNone;
+                analysis.Kind = unreadableCeiling ? CeilingKind.Unknown : CeilingKind.ExposedOrNone;
                 analysis.PrimaryCeiling = null;
                 analysis.PrimaryTileCeiling = null;
                 ResolveExposedSoffit(compNts, compBounds, soffits, fallbackElevationMm, analysis, rules);
@@ -221,6 +228,12 @@ namespace FireDetectionLayout.Core.Geometry
                 analysis.Kind = plasterArea > unknownArea ? CeilingKind.Plasterboard : CeilingKind.Unknown;
             }
 
+            if (unreadableCeiling && analysis.Kind != CeilingKind.Sloped)
+            {
+                analysis.Kind = CeilingKind.Unknown;
+                analysis.PrimaryTileCeiling = null;
+                analysis.Notes.Add("Unknown ceiling extent: using the basic room grid without tile snapping.");
+            }
             if (unrecognisedType != null &&
                 analysis.Kind != CeilingKind.ExposedOrNone && analysis.Kind != CeilingKind.Sloped)
             {
@@ -319,17 +332,11 @@ namespace FireDetectionLayout.Core.Geometry
             }
         }
 
-        private static Polygon? CreateValidatedPolygon(
-            Polygon2D footprint,
-            string label,
-            CompartmentCeilingAnalysis analysis)
+        internal static Polygon? ValidatedFootprint(Polygon2D footprint, out string? reason)
         {
             if (footprint.OuterRing.Count < 3 || footprint.Holes.Any(hole => hole.Count < 3))
             {
-                analysis.Kind = CeilingKind.Unknown;
-                analysis.HasGeometryError = true;
-                analysis.Notes.Add(
-                    $"Invalid {label}: a boundary ring has fewer than three points. Automatic placement withheld.");
+                reason = "a boundary ring has fewer than three points";
                 return null;
             }
 
@@ -340,22 +347,22 @@ namespace FireDetectionLayout.Core.Geometry
             }
             catch (ArgumentException error)
             {
-                analysis.Kind = CeilingKind.Unknown;
-                analysis.HasGeometryError = true;
-                analysis.Notes.Add($"Invalid {label}: {error.Message}. Automatic placement withheld.");
+                reason = error.Message;
                 return null;
             }
 
             var validationError = new IsValidOp(polygon).ValidationError;
             if (validationError != null)
             {
-                analysis.Kind = CeilingKind.Unknown;
-                analysis.HasGeometryError = true;
-                analysis.Notes.Add($"Invalid {label}: {validationError}. Automatic placement withheld.");
+                reason = validationError.ToString();
                 return null;
             }
 
+            reason = null;
             return polygon;
         }
+
+        public static bool HasReadableFootprint(CeilingSurface ceiling) =>
+            ValidatedFootprint(ceiling.Footprint, out _) != null;
     }
 }

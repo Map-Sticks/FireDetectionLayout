@@ -63,7 +63,7 @@ namespace FireDetectionLayout.Core.Reporting
                     .Append(space.MeasuredSoffitElementId != null ? "#e1e4e6" : "#e8dcf7").Append("\"/>\n");
             foreach (var ceiling in snapshot.Ceilings)
             {
-                if (ceiling.Footprint.OuterRing.Count < 3)
+                if (!CeilingClassifier.HasReadableFootprint(ceiling))
                     continue;
 
                 var kind = classifier.ClassifySurface(ceiling, rules);

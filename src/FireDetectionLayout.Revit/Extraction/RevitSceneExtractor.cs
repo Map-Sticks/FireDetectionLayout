@@ -45,6 +45,8 @@ namespace FireDetectionLayout.Revit.Extraction
             profile ??= RuleProfile.CreateAs1670Default();
             double levelElevMm = level.Elevation * FtToMm;
             double? nextLevelElevMm = FindNextLevelElevationMm(hostDoc, levelElevMm);
+            // Wall ownership stops at the next storey; unlike ceilings, it needs no minimum search height.
+            double wallBandTopMm = nextLevelElevMm ?? (levelElevMm + 10000.0);
             double ceilingBandAboveMm = nextLevelElevMm.HasValue
                 ? Math.Max(nextLevelElevMm.Value - levelElevMm, 2500.0)
                 : 10000.0;
@@ -67,7 +69,7 @@ namespace FireDetectionLayout.Revit.Extraction
                 }
             };
 
-            ExtractFromDocument(hostDoc, Transform.Identity, "Host", levelElevMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot, profile.Ceilings, mappedFamilies);
+            ExtractFromDocument(hostDoc, Transform.Identity, "Host", levelElevMm, wallBandTopMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot, profile.Ceilings, mappedFamilies);
 
             var links = new FilteredElementCollector(hostDoc)
                 .OfClass(typeof(RevitLinkInstance))
@@ -93,7 +95,7 @@ namespace FireDetectionLayout.Revit.Extraction
                     }
                 }
 
-                ExtractFromDocument(linkDoc, link.GetTotalTransform(), linkName, levelElevMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot, profile.Ceilings);
+                ExtractFromDocument(linkDoc, link.GetTotalTransform(), linkName, levelElevMm, wallBandTopMm, ceilingBandAboveMm, soffitBandAboveMm, snapshot, profile.Ceilings);
             }
 
             if (scopeRoomIds != null)
@@ -161,6 +163,7 @@ namespace FireDetectionLayout.Revit.Extraction
             Transform tf,
             string sourceName,
             double targetLevelElevMm,
+            double wallBandTopMm,
             double ceilingBandAboveMm,
             double soffitBandAboveMm,
             SceneSnapshot snapshot,
@@ -173,7 +176,7 @@ namespace FireDetectionLayout.Revit.Extraction
             // 1. Physical walls in the active level vertical band.
             var walls = InElevationBand(
                     new FilteredElementCollector(doc).OfClass(typeof(Wall)).WhereElementIsNotElementType(),
-                    tf, targetLevelElevMm + 500.0, targetLevelElevMm + levelBandAboveMm)
+                    tf, targetLevelElevMm + 500.0, wallBandTopMm)
                 .Cast<Wall>();
 
             foreach (var wall in walls)
@@ -187,7 +190,8 @@ namespace FireDetectionLayout.Revit.Extraction
 
                 double minZ = tf.OfPoint(bb.Min).Z * FtToMm;
                 double maxZ = tf.OfPoint(bb.Max).Z * FtToMm;
-                if (maxZ < targetLevelElevMm + 500.0 || minZ > targetLevelElevMm + levelBandAboveMm)
+                // Merely touching the upper plane is not an overlap (allow for link transform round-off).
+                if (maxZ < targetLevelElevMm + 500.0 || minZ >= wallBandTopMm - 0.1)
                     continue;
 
                 var pts = locCurve.Curve.Tessellate();

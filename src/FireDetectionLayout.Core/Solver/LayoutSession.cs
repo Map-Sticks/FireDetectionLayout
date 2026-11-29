@@ -514,8 +514,7 @@ namespace FireDetectionLayout.Core.Solver
             if (compartment.RequiresCeilingReview && ctx.BaseStatus == CompartmentStatus.Green)
                 ctx.BaseStatus = CompartmentStatus.Amber;
 
-            // Sloped ceilings and unreadable geometry are never laid out automatically.
-            if (analysis.Kind == CeilingKind.Sloped || analysis.HasGeometryError)
+            if (analysis.Kind == CeilingKind.Sloped || analysis.HasInvalidRoomBoundary)
             {
                 ctx.BaseStatus = CompartmentStatus.Red;
                 ctx.IsWithheld = true;
@@ -532,7 +531,8 @@ namespace FireDetectionLayout.Core.Solver
                     if (footprint == null)
                         continue;
 
-                    if (analysis.Kind != CeilingKind.ExposedOrNone && overlap.HasTileGrid && Profile.Layout.CoordinateWithCeilingGrid)
+                    if (analysis.Kind != CeilingKind.Unknown && analysis.Kind != CeilingKind.ExposedOrNone &&
+                        overlap.HasTileGrid && Profile.Layout.CoordinateWithCeilingGrid)
                     {
                         var zone = new TileZone(overlap.Ceiling, footprint, overlap.Ceiling.TileGrid!);
                         ctx.TileZones.Add(zone);

@@ -140,7 +140,7 @@ namespace FireDetectionLayout.Tests
         }
 
         [Fact]
-        public void AnalyzeCompartment_SelfIntersectingCeilingIsWithheldWithSourceDiagnostic()
+        public void AnalyzeCompartment_SelfIntersectingCeilingIsIgnoredWithSourceDiagnostic()
         {
             var ceiling = new CeilingSurface
             {

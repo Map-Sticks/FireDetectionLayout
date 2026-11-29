@@ -148,7 +148,7 @@ namespace FireDetectionLayout.Tests
         }
 
         [Fact]
-        public void Solve_InvalidCeilingWithholdsOnlyAffectedCompartment()
+        public void Solve_UnreadableCeilingUsesBasicGridInsideValidRoom()
         {
             var snapshot = BuildSnapshot(RectanglePolygon(0, 0, 6000, 6000), "Plasterboard");
             var invalidCeiling = snapshot.Ceilings[0];
@@ -174,15 +174,18 @@ namespace FireDetectionLayout.Tests
             var plan = new FireLayoutEngine().Solve(snapshot);
 
             Assert.Equal(2, plan.Compartments.Count);
-            var withheld = Assert.Single(plan.Compartments, c => c.CeilingKind == CeilingKind.Unknown);
-            Assert.Equal(CompartmentStatus.Red, withheld.Status);
-            Assert.False(withheld.IsApprovedForPlacement);
-            Assert.Contains(withheld.Notes, note => note.Contains("C-Invalid"));
+            var unknown = Assert.Single(plan.Compartments, c => c.CeilingKind == CeilingKind.Unknown);
+            Assert.Equal(CompartmentStatus.Amber, unknown.Status);
+            Assert.Contains(unknown.Notes, note => note.Contains("C-Invalid"));
+            var proposal = Assert.Single(plan.Devices, d => d.CompartmentId == unknown.CompartmentId);
+            Assert.False(proposal.WasSnappedToTile);
+            Assert.Equal(3000, proposal.Location.X, 0);
+            Assert.Equal(3000, proposal.Location.Y, 0);
+            Assert.Equal(snapshot.Metadata.LevelElevationMm + snapshot.Metadata.DefaultCeilingHeightMm, proposal.ElevationMm);
             var approved = Assert.Single(plan.Compartments, c => c.CeilingKind == CeilingKind.Plasterboard);
             Assert.Equal(CompartmentStatus.Green, approved.Status);
             Assert.True(approved.IsApprovedForPlacement);
-            var device = Assert.Single(plan.Devices);
-            Assert.Equal(approved.CompartmentId, device.CompartmentId);
+            Assert.Single(plan.Devices, d => d.CompartmentId == approved.CompartmentId);
         }
 
         [Fact]
